@@ -273,11 +273,7 @@ async fn toggle_menu(
 }
 
 #[tauri::command]
-async fn menu_action(
-    app: AppHandle,
-    tabs: State<'_, Tabs>,
-    action: String,
-) -> Result<(), String> {
+async fn menu_action(app: AppHandle, tabs: State<'_, Tabs>, action: String) -> Result<(), String> {
     app.emit_to("main", "menu-action", action)
         .map_err(|e| e.to_string())?;
     tabs.0

@@ -1217,12 +1217,11 @@ fn favicon_uri(webview: &Webview) -> Option<String> {
     let (tx, rx) = std::sync::mpsc::channel();
     let _ = webview.with_webview(move |wv| unsafe {
         let mut uri = String::new();
-        if let Ok(core) = wv.controller().CoreWebView2() {
-            if let Ok(core) =
+        if let Ok(core) = wv.controller().CoreWebView2()
+            && let Ok(core) =
                 core.cast::<webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2_15>()
-            {
-                uri = com::get(|p| core.FaviconUri(p));
-            }
+        {
+            uri = com::get(|p| core.FaviconUri(p));
         }
         let _ = tx.send(uri);
     });
