@@ -1197,6 +1197,7 @@ fn complete_permission(waiting: WaitingPermission, allow: bool) {
 }
 
 /// The document's own title, or `fallback` when it has none.
+#[cfg(windows)]
 fn document_title(webview: &Webview, fallback: &str) -> String {
     let (tx, rx) = std::sync::mpsc::channel();
     let _ = webview.with_webview(move |wv| unsafe {
@@ -1212,7 +1213,14 @@ fn document_title(webview: &Webview, fallback: &str) -> String {
         .unwrap_or_else(|| fallback.to_string())
 }
 
+/// Other platforms report the host name; the chrome fills in the page title later.
+#[cfg(not(windows))]
+fn document_title(_webview: &Webview, fallback: &str) -> String {
+    fallback.to_string()
+}
+
 /// The page's declared icon URL, if any.
+#[cfg(windows)]
 fn favicon_uri(webview: &Webview) -> Option<String> {
     let (tx, rx) = std::sync::mpsc::channel();
     let _ = webview.with_webview(move |wv| unsafe {
@@ -1228,6 +1236,12 @@ fn favicon_uri(webview: &Webview) -> Option<String> {
     rx.recv_timeout(std::time::Duration::from_secs(2))
         .ok()
         .filter(|uri| !uri.is_empty())
+}
+
+/// Other platforms do not read the icon yet.
+#[cfg(not(windows))]
+fn favicon_uri(_webview: &Webview) -> Option<String> {
+    None
 }
 
 /// Human name of a WebView2 permission kind.
