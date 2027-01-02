@@ -1,6 +1,6 @@
-# Maintainer: Thomas <thomas.dumenil@hotmail.fr>
+﻿# Maintainer: Thomas <thomas.dumenil@hotmail.fr>
 pkgname=pell-browser
-pkgver=0.3.0
+pkgver=0.6.0
 pkgrel=1
 pkgdesc="A small, quiet web browser (Tauri over the system webview)"
 arch=('x86_64')
@@ -11,7 +11,7 @@ makedepends=('nodejs' 'pnpm' 'rust' 'cargo')
 # makepkg's LTO breaks ring's pregenerated assembly (undefined ring_core_* symbols).
 options=(!lto)
 source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
-sha256sums=('1914ca5e3d6aae74f3e1aadeac7590da60d5f9eed5e7dcafa3fbbb42d2aabbbc')
+sha256sums=('a627fd6387cf9345d066a490d227e3f79789e2c5c86e9c9492481dd6a89a6e2d')
 
 prepare() {
   cd "$pkgname-$pkgver"
