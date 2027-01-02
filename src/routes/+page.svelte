@@ -46,6 +46,7 @@
     name: string;
     id: string | null;
     popup: string | null;
+    icon: string | null;
   };
   type Pane = { id: number; rect: Rect };
   type Divider = { position: number; vertical: boolean };
@@ -131,6 +132,25 @@
 
   let showExtensions = $state(false);
   let extensionEntries: ExtensionEntry[] = $state([]);
+  // Extension folders pinned to the toolbar, kept across launches.
+  let pinnedExtensions: string[] = $state(readPinnedExtensions());
+  // The pinned extension whose popup is currently open, if any.
+  let popupFolder = $state<string | null>(null);
+
+  function readPinnedExtensions(): string[] {
+    try {
+      const value = JSON.parse(localStorage.getItem("pinned-extensions") ?? "[]");
+      return Array.isArray(value) ? value.filter((folder): folder is string => typeof folder === "string") : [];
+    } catch {
+      return [];
+    }
+  }
+
+  const pinnedEntries = $derived(
+    pinnedExtensions
+      .map((folder) => extensionEntries.find((entry) => entry.folder === folder))
+      .filter((entry): entry is ExtensionEntry => entry !== undefined),
+  );
 
   // Ctrl+K: a palette that searches the open tabs by title or URL.
   let switcherOpen = $state(false);
@@ -636,6 +656,26 @@
 
   async function refreshExtensions() {
     extensionEntries = await invoke<ExtensionEntry[]>("extension_entries");
+    // An extension removed from the folder earlier cannot stay pinned.
+    const folders = new Set(extensionEntries.map((entry) => entry.folder));
+    const kept = pinnedExtensions.filter((folder) => folders.has(folder));
+    if (kept.length !== pinnedExtensions.length) {
+      pinnedExtensions = kept;
+      localStorage.setItem("pinned-extensions", JSON.stringify(kept));
+    }
+  }
+
+  function isPinned(entry: ExtensionEntry) {
+    return pinnedExtensions.includes(entry.folder);
+  }
+
+  function togglePin(entry: ExtensionEntry) {
+    const wasPinned = isPinned(entry);
+    pinnedExtensions = wasPinned
+      ? pinnedExtensions.filter((folder) => folder !== entry.folder)
+      : [...pinnedExtensions, entry.folder];
+    localStorage.setItem("pinned-extensions", JSON.stringify(pinnedExtensions));
+    if (wasPinned && popupFolder === entry.folder) popupFolder = null;
   }
 
   async function toggleExtensions() {
@@ -647,10 +687,11 @@
   async function openPopup(entry: ExtensionEntry) {
     if (!entry.id || !entry.popup) return;
     // Drawn over the page, like Chrome's extension popup; click again to close.
-    await invoke("toggle_extension_popup", {
+    const opened = await invoke<boolean>("toggle_extension_popup", {
       url: `chrome-extension://${entry.id}/${entry.popup}`,
       rect: contentRect(),
     });
+    popupFolder = opened ? entry.folder : null;
   }
 
   /// Ask the updater endpoint (see tauri.conf.json) for a newer release.
@@ -1348,6 +1389,7 @@
   onMount(() => {
     measure();
     restoreSession().catch(console.error);
+    refreshExtensions().catch(console.error);
     invoke<number>("memory_usage").then((bytes) => (memory = bytes)).catch(console.error);
     invoke<number>("blocked_count").then((count) => (blocked = count)).catch(console.error);
 
@@ -1744,6 +1786,29 @@
         </div>
       </div>
 
+      {#if pinnedEntries.length > 0}
+        <div class="pinned-extensions" aria-label="Pinned extensions">
+          {#each pinnedEntries as entry (entry.folder)}
+            <button
+              class="tb-btn"
+              class:open={popupFolder === entry.folder}
+              type="button"
+              data-name={entry.folder}
+              disabled={!entry.id || !entry.popup}
+              onclick={() => openPopup(entry).catch(console.error)}
+              title={entry.popup ? entry.name : `${entry.name} (no popup)`}
+              aria-label={entry.name}
+            >
+              {#if entry.icon}
+                <img class="ext-icon" src={entry.icon} alt="" />
+              {:else}
+                <span class="ext-icon fallback">{(entry.name || "?").charAt(0).toUpperCase()}</span>
+              {/if}
+            </button>
+          {/each}
+        </div>
+      {/if}
+
       <button id="menu-toggle" class="tb-btn" type="button" onclick={(e) => toggleMenuPanel(e)} title="More" aria-label="Menu">
         <svg viewBox="0 0 18 18" width="18" height="18" fill="currentColor" aria-hidden="true">
           <circle cx="3.6" cy="9" r="1.4" />
@@ -1941,11 +2006,26 @@
         </p>
         {#each extensionEntries as entry (entry.folder)}
           <div class="extension">
+            {#if entry.icon}
+              <img class="ext-icon" src={entry.icon} alt="" />
+            {:else}
+              <span class="ext-icon fallback">{(entry.name || "?").charAt(0).toUpperCase()}</span>
+            {/if}
             <span class="ext-text">
               <span>{entry.name}</span>
               <span class="ext-id">{entry.id ?? "not loaded"}</span>
             </span>
             <span class="ext-actions">
+              <button
+                class="pin"
+                class:on={isPinned(entry)}
+                type="button"
+                data-name={entry.folder}
+                onclick={() => togglePin(entry)}
+                title={isPinned(entry) ? "Unpin from the toolbar" : "Pin to the toolbar"}
+              >
+                {isPinned(entry) ? "Unpin" : "Pin"}
+              </button>
               <button
                 class="popup"
                 type="button"
@@ -2640,6 +2720,38 @@
     height: 28px;
   }
 
+  .pinned-extensions {
+    flex: 0 1 auto;
+    display: flex;
+    align-items: center;
+    gap: 2px;
+    padding: 0 2px;
+    max-width: 240px;
+    overflow: hidden;
+  }
+
+  .pinned-extensions .tb-btn.open {
+    background: var(--pressed);
+  }
+
+  .ext-icon {
+    flex: 0 0 16px;
+    width: 16px;
+    height: 16px;
+    border-radius: 4px;
+    object-fit: contain;
+  }
+
+  .ext-icon.fallback {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    background: rgba(21, 21, 22, 0.07);
+    color: var(--muted);
+    font-size: 9px;
+    font-weight: 700;
+  }
+
   .address-wrap {
     flex: 1 1 auto;
     min-width: 0;
@@ -3216,9 +3328,20 @@
 
   .ext-text {
     display: flex;
+    flex: 1;
     align-items: baseline;
     gap: 8px;
     min-width: 0;
+  }
+
+  .extension button.pin.on {
+    border-color: var(--accent);
+    background: color-mix(in srgb, var(--accent) 10%, transparent);
+    color: var(--accent);
+  }
+
+  .extension button.pin.on:hover:not(:disabled) {
+    background: color-mix(in srgb, var(--accent) 16%, transparent);
   }
 
   .ext-id {

@@ -44,6 +44,13 @@ pnpm test:smoke       # CDP end-to-end test, see below
   `Cr24` magic, that the header's `crx_id` and public key belong to the requested id,
   then unpacks the zip into `Extensions\<id>`. The CRX signatures are **not**
   verified: the header check catches the wrong extension, not a tampered payload.
+- Extensions can be pinned from the Extensions panel (the "Pin"/"Unpin"
+  button on each row); pinned folders are kept in localStorage
+  `pinned-extensions` and shown as icon buttons between the address field and
+  the "..." menu. Their menu icons come from the manifest (`icons` or
+  `action.default_icon`) as data URLs in `extension_entries`. Clicking a
+  pinned icon toggles its popup; clicking another pinned icon switches to its
+  popup in one click (`popup_url` in the engine).
 - `src-tauri/src/com.rs` - helpers for WebView2 COM string out-parameters.
 - `src-tauri/src/storage.rs` - history and bookmarks, kept in memory and
   saved as JSON. History is capped at 5000 entries (newest first), a repeat

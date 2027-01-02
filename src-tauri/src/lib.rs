@@ -356,6 +356,7 @@ async fn extension_entries(app: AppHandle) -> Result<Vec<extensions::ExtensionEn
                 name,
                 id,
                 popup: extensions::popup_page(&folder),
+                icon: extensions::manifest_icon(&folder),
             })
         })
         .collect())

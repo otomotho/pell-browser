@@ -37,6 +37,8 @@ pub struct ExtensionEntry {
     pub name: String,
     pub id: Option<String>,
     pub popup: Option<String>,
+    /// The extension's icon as a data URL, when its manifest declares one.
+    pub icon: Option<String>,
 }
 
 /// Lists the extensions WebView2 loaded for this profile.
@@ -100,6 +102,90 @@ pub fn popup_page(folder: &Path) -> Option<String> {
         .or_else(|| manifest.pointer("/browser_action/default_popup"))
         .and_then(|page| page.as_str())
         .map(str::to_string)
+}
+
+/// The extension's icon as a data URL, from `icons` or its action's
+/// `default_icon`. Returns None when the manifest declares none or the file
+/// is missing.
+pub fn manifest_icon(folder: &Path) -> Option<String> {
+    let manifest: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(folder.join("manifest.json")).ok()?).ok()?;
+    let relative = manifest
+        .get("icons")
+        .and_then(icon_path)
+        .or_else(|| manifest.pointer("/action/default_icon").and_then(icon_path))
+        .or_else(|| {
+            manifest
+                .pointer("/browser_action/default_icon")
+                .and_then(icon_path)
+        })?;
+    let path = Path::new(&relative);
+    if path.is_absolute()
+        || path.components().any(|part| {
+            !matches!(
+                part,
+                std::path::Component::Normal(_) | std::path::Component::CurDir
+            )
+        })
+    {
+        return None;
+    }
+    let file = folder.join(path);
+    let bytes = std::fs::read(&file).ok()?;
+    if bytes.is_empty() || bytes.len() > 256 * 1024 {
+        return None;
+    }
+    let extension = file.extension()?.to_str()?.to_ascii_lowercase();
+    let mime = match extension.as_str() {
+        "png" => "image/png",
+        "svg" => "image/svg+xml",
+        "jpg" | "jpeg" => "image/jpeg",
+        "webp" => "image/webp",
+        "ico" => "image/x-icon",
+        _ => return None,
+    };
+    Some(format!("data:{mime};base64,{}", base64(&bytes)))
+}
+
+/// Picks a path from an icon declaration: a string, or a size -> path map
+/// where the desktop sizes are preferred.
+fn icon_path(value: &serde_json::Value) -> Option<String> {
+    if let Some(path) = value.as_str() {
+        return Some(path.to_string());
+    }
+    let map = value.as_object()?;
+    for size in ["32", "48", "16", "128"] {
+        if let Some(path) = map.get(size).and_then(|path| path.as_str()) {
+            return Some(path.to_string());
+        }
+    }
+    map.values()
+        .find_map(|path| path.as_str().map(str::to_string))
+}
+
+/// Minimal base64 for icon data URLs (no dependency needed for 20 lines).
+fn base64(bytes: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let first = u32::from(chunk[0]);
+        let second = chunk.get(1).copied().map(u32::from).unwrap_or(0);
+        let third = chunk.get(2).copied().map(u32::from).unwrap_or(0);
+        let triple = (first << 16) | (second << 8) | third;
+        out.push(TABLE[((triple >> 18) & 63) as usize] as char);
+        out.push(TABLE[((triple >> 12) & 63) as usize] as char);
+        out.push(if chunk.len() > 1 {
+            TABLE[((triple >> 6) & 63) as usize] as char
+        } else {
+            '='
+        });
+        out.push(if chunk.len() > 2 {
+            TABLE[(triple & 63) as usize] as char
+        } else {
+            '='
+        });
+    }
+    out
 }
 
 /// The extension's display name, as WebView2 knows it.
@@ -624,5 +710,40 @@ mod tests {
     #[test]
     fn the_chrome_id_encoding_is_a_to_p() {
         assert_eq!(id_from_bytes(&[0x00, 0x1f, 0xff]), "aabppp");
+    }
+
+    #[test]
+    fn icon_is_read_as_a_data_url_when_declared() {
+        let root = std::env::temp_dir().join(format!("extensions-icon-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("icons")).unwrap();
+        std::fs::write(root.join("icons/icon32.png"), [1u8, 2, 3, 4]).unwrap();
+        std::fs::write(
+            root.join("manifest.json"),
+            r#"{"name":"With icon","icons":{"16":"icons/icon16.png","32":"icons/icon32.png"}}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            manifest_icon(&root).unwrap(),
+            "data:image/png;base64,AQIDBA=="
+        );
+        // The action icon is the fallback when `icons` is missing.
+        std::fs::write(
+            root.join("manifest.json"),
+            r#"{"name":"Action icon","action":{"default_icon":"icons/icon32.png"}}"#,
+        )
+        .unwrap();
+        assert!(manifest_icon(&root).is_some());
+        // Paths cannot leave the extension folder.
+        std::fs::write(
+            root.join("manifest.json"),
+            r#"{"name":"Bad","icons":{"32":"../icon32.png"}}"#,
+        )
+        .unwrap();
+        assert!(manifest_icon(&root).is_none());
+        // No icon declared: the UI falls back to the initial.
+        std::fs::write(root.join("manifest.json"), r#"{"name":"Plain"}"#).unwrap();
+        assert!(manifest_icon(&root).is_none());
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

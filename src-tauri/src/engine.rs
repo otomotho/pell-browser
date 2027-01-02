@@ -283,6 +283,8 @@ pub struct TauriEngine {
     popup: Option<Webview>,
     #[cfg(windows)]
     popup_hwnd: Option<isize>,
+    /// The URL shown in the open extension popup, to toggle or switch it.
+    popup_url: Option<String>,
     /// The settings menu, drawn over the page.
     menu: Option<Webview>,
     #[cfg(windows)]
@@ -314,6 +316,7 @@ impl TauriEngine {
             popup: None,
             #[cfg(windows)]
             popup_hwnd: None,
+            popup_url: None,
             menu: None,
             #[cfg(windows)]
             menu_hwnd: None,
@@ -370,15 +373,28 @@ impl TauriEngine {
         url: &str,
         rect: Rect,
     ) -> Result<bool, String> {
-        if let Some(popup) = self.popup.take() {
-            let _ = popup.close();
+        let parsed = normalize(url)?;
+        let requested = parsed.to_string();
+        // The same extension's icon toggles its popup; another pinned
+        // extension switches to its own popup in one click.
+        if self.popup_url.as_deref() == Some(requested.as_str()) {
+            if let Some(popup) = self.popup.take() {
+                let _ = popup.close();
+            }
             #[cfg(windows)]
             {
                 self.popup_hwnd = None;
             }
+            self.popup_url = None;
             return Ok(false);
         }
-        let parsed = normalize(url)?;
+        if let Some(popup) = self.popup.take() {
+            let _ = popup.close();
+        }
+        #[cfg(windows)]
+        {
+            self.popup_hwnd = None;
+        }
         let window = app.get_window("main").ok_or("no main window")?;
         let width = 400.0_f64.min(rect.width - 16.0).max(240.0);
         let height = 560.0_f64.min(rect.height - 16.0).max(240.0);
@@ -408,6 +424,7 @@ impl TauriEngine {
             webview.navigate(parsed).map_err(|e| e.to_string())?;
         }
         self.popup = Some(webview);
+        self.popup_url = Some(requested);
         #[cfg(windows)]
         if let Some(hwnd) = hwnd {
             round::round(hwnd, width, 10.0);
