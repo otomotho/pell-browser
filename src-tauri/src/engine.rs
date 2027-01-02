@@ -19,7 +19,81 @@ use crate::blocker::Blocker;
 use crate::com;
 
 #[cfg(windows)]
-use windows_core::Interface;
+use windows::Win32::Foundation::{HWND, LPARAM, RECT};
+#[cfg(windows)]
+use windows::Win32::Graphics::Gdi::{CreateRoundRectRgn, SetWindowRgn};
+#[cfg(windows)]
+use windows::Win32::UI::WindowsAndMessaging::{EnumChildWindows, GetClassNameW, GetClientRect};
+#[cfg(windows)]
+use windows_core::{BOOL, Interface};
+
+/// Clips child webviews to rounded rectangles. WebView2 draws square HWNDs,
+/// so the corners are cut with a window region, like Zen's rounded panels.
+#[cfg(windows)]
+mod round {
+    use super::*;
+
+    unsafe extern "system" fn collect(hwnd: HWND, lparam: LPARAM) -> BOOL {
+        let mut buf = [0u16; 64];
+        let len = unsafe { GetClassNameW(hwnd, &mut buf) };
+        if len > 0 {
+            let name = String::from_utf16_lossy(&buf[..len as usize]);
+            if name == "WRY_WEBVIEW" {
+                let list = unsafe { &mut *(lparam.0 as *mut Vec<isize>) };
+                list.push(hwnd.0 as isize);
+            }
+        }
+        BOOL(1)
+    }
+
+    /// The wrapper windows of every child webview in the main window.
+    pub fn wrappers(window: &tauri::Window) -> Vec<isize> {
+        let Ok(parent) = window.hwnd() else {
+            return Vec::new();
+        };
+        let mut found: Vec<isize> = Vec::new();
+        unsafe {
+            let _ = EnumChildWindows(
+                Some(parent),
+                Some(collect),
+                LPARAM(&mut found as *mut _ as isize),
+            );
+        }
+        found
+    }
+
+    /// The wrapper created by the last `add_child` call.
+    pub fn new_wrapper(window: &tauri::Window, before: &[isize]) -> Option<isize> {
+        wrappers(window)
+            .into_iter()
+            .find(|hwnd| !before.contains(hwnd))
+    }
+
+    /// Rounds the webview's corners. `logical_width` is the width the chrome
+    /// asked for; the client rect gives the real pixels, so DPI is covered.
+    pub fn round(raw: isize, logical_width: f64, radius: f64) {
+        let hwnd = HWND(raw as *mut core::ffi::c_void);
+        unsafe {
+            let mut rect = RECT::default();
+            if GetClientRect(hwnd, &mut rect).is_err() {
+                return;
+            }
+            let width = rect.right - rect.left;
+            let height = rect.bottom - rect.top;
+            if width <= 2 || height <= 2 {
+                return;
+            }
+            let scale = if logical_width > 0.0 {
+                width as f64 / logical_width
+            } else {
+                1.0
+            };
+            let diameter = ((radius * scale).round() as i32 * 2).max(2);
+            let region = CreateRoundRectRgn(0, 0, width + 1, height + 1, diameter, diameter);
+            SetWindowRgn(hwnd, Some(region), true);
+        }
+    }
+}
 
 pub type TabId = u32;
 
@@ -164,6 +238,8 @@ struct Tab {
     visible: bool,
     /// The term of the running find session, if any.
     find_term: Option<String>,
+    #[cfg(windows)]
+    hwnd: Option<isize>,
 }
 
 /// The navigation a toolbar button asks for.
@@ -205,8 +281,14 @@ pub struct TauriEngine {
     next_permission: Arc<AtomicU32>,
     /// The extension popup, drawn over the page.
     popup: Option<Webview>,
+    #[cfg(windows)]
+    popup_hwnd: Option<isize>,
     /// The settings menu, drawn over the page.
     menu: Option<Webview>,
+    #[cfg(windows)]
+    menu_hwnd: Option<isize>,
+    /// The menu's current logical size, so it can be resized to its view.
+    menu_size: (f64, f64),
 }
 
 impl TauriEngine {
@@ -230,7 +312,12 @@ impl TauriEngine {
             #[cfg(windows)]
             next_permission: Arc::new(AtomicU32::new(1)),
             popup: None,
+            #[cfg(windows)]
+            popup_hwnd: None,
             menu: None,
+            #[cfg(windows)]
+            menu_hwnd: None,
+            menu_size: (0.0, 0.0),
         }
     }
 
@@ -285,6 +372,10 @@ impl TauriEngine {
     ) -> Result<bool, String> {
         if let Some(popup) = self.popup.take() {
             let _ = popup.close();
+            #[cfg(windows)]
+            {
+                self.popup_hwnd = None;
+            }
             return Ok(false);
         }
         let parsed = normalize(url)?;
@@ -293,6 +384,8 @@ impl TauriEngine {
         let height = 560.0_f64.min(rect.height - 16.0).max(240.0);
         let position = LogicalPosition::new(rect.x + rect.width - width - 8.0, rect.y + 8.0);
         let label = "ext-popup".to_string();
+        #[cfg(windows)]
+        let before = round::wrappers(&window);
         let webview = window
             .add_child(
                 WebviewBuilder::new(
@@ -307,12 +400,19 @@ impl TauriEngine {
                 LogicalSize::new(width, height),
             )
             .map_err(|e| e.to_string())?;
+        #[cfg(windows)]
+        let hwnd = round::new_wrapper(&window, &before);
         if parsed.scheme() == "chrome-extension" {
             navigate_when_ready(webview.clone(), parsed);
         } else {
             webview.navigate(parsed).map_err(|e| e.to_string())?;
         }
         self.popup = Some(webview);
+        #[cfg(windows)]
+        if let Some(hwnd) = hwnd {
+            round::round(hwnd, width, 10.0);
+            self.popup_hwnd = Some(hwnd);
+        }
         Ok(true)
     }
 
@@ -329,10 +429,16 @@ impl TauriEngine {
     ) -> Result<bool, String> {
         if let Some(menu) = self.menu.take() {
             let _ = menu.close();
+            #[cfg(windows)]
+            {
+                self.menu_hwnd = None;
+            }
             return Ok(false);
         }
         let parsed = tauri::Url::parse(url).map_err(|e| e.to_string())?;
         let window = app.get_window("main").ok_or("no main window")?;
+        #[cfg(windows)]
+        let before = round::wrappers(&window);
         let webview = window
             .add_child(
                 WebviewBuilder::new("menu", WebviewUrl::External(parsed))
@@ -345,13 +451,44 @@ impl TauriEngine {
             )
             .map_err(|e| e.to_string())?;
         self.menu = Some(webview);
+        self.menu_size = (width, height);
+        #[cfg(windows)]
+        if let Some(hwnd) = round::new_wrapper(&window, &before) {
+            let radius = if url.contains("tab=") { 10.0 } else { 12.0 };
+            round::round(hwnd, width, radius);
+            self.menu_hwnd = Some(hwnd);
+        }
         Ok(true)
+    }
+
+    /// Shrinks or grows the menu to the view it shows (actions or settings).
+    pub fn resize_menu(&mut self, height: f64) -> Result<(), String> {
+        let Some(menu) = self.menu.as_ref() else {
+            return Ok(());
+        };
+        let width = self.menu_size.0;
+        if width <= 0.0 {
+            return Ok(());
+        }
+        let height = height.clamp(120.0, 900.0);
+        menu.set_size(LogicalSize::new(width, height))
+            .map_err(|e| e.to_string())?;
+        #[cfg(windows)]
+        if let Some(hwnd) = self.menu_hwnd {
+            round::round(hwnd, width, 12.0);
+        }
+        self.menu_size = (width, height);
+        Ok(())
     }
 
     /// Closes the settings menu if it is open.
     pub fn close_menu(&mut self) {
         if let Some(menu) = self.menu.take() {
             let _ = menu.close();
+            #[cfg(windows)]
+            {
+                self.menu_hwnd = None;
+            }
         }
     }
 
@@ -702,6 +839,8 @@ impl ContentEngine for TauriEngine {
                 .extensions_path(&self.extensions)
         };
 
+        #[cfg(windows)]
+        let before = round::wrappers(&window);
         let webview = window
             .add_child(
                 builder,
@@ -709,9 +848,15 @@ impl ContentEngine for TauriEngine {
                 LogicalSize::new(rect.width.max(1.0), rect.height.max(1.0)),
             )
             .map_err(|e| e.to_string())?;
+        #[cfg(windows)]
+        let hwnd = round::new_wrapper(&window, &before);
 
         self.blocker.install(&webview, id, app.clone())?;
         self.watch_permissions(&webview, id, app);
+        #[cfg(windows)]
+        if let Some(hwnd) = hwnd {
+            round::round(hwnd, rect.width, 5.0);
+        }
 
         if extension_page {
             navigate_when_ready(webview.clone(), url.clone());
@@ -733,6 +878,8 @@ impl ContentEngine for TauriEngine {
                 suspended: false,
                 visible: true,
                 find_term: None,
+                #[cfg(windows)]
+                hwnd,
             },
         );
 
@@ -790,7 +937,12 @@ impl ContentEngine for TauriEngine {
             .map_err(|e| e.to_string())?;
         tab.webview
             .set_size(LogicalSize::new(rect.width.max(1.0), rect.height.max(1.0)))
-            .map_err(|e| e.to_string())
+            .map_err(|e| e.to_string())?;
+        #[cfg(windows)]
+        if let Some(hwnd) = tab.hwnd {
+            round::round(hwnd, rect.width, 5.0);
+        }
+        Ok(())
     }
 
     fn apply_layout(&mut self, entries: &[LayoutEntry]) -> Result<(), String> {
@@ -807,6 +959,10 @@ impl ContentEngine for TauriEngine {
                     entry.rect.height.max(1.0),
                 ))
                 .map_err(|e| e.to_string())?;
+            #[cfg(windows)]
+            if let Some(hwnd) = tab.hwnd {
+                round::round(hwnd, entry.rect.width, 5.0);
+            }
             tab.webview.show().map_err(|e| e.to_string())?;
             set_memory_level(&tab.webview, false)?;
             if tab.suspended {
@@ -857,6 +1013,10 @@ impl ContentEngine for TauriEngine {
         tab.webview
             .set_size(LogicalSize::new(rect.width.max(1.0), rect.height.max(1.0)))
             .map_err(|e| e.to_string())?;
+        #[cfg(windows)]
+        if let Some(hwnd) = tab.hwnd {
+            round::round(hwnd, rect.width, 5.0);
+        }
         tab.webview.show().map_err(|e| e.to_string())?;
         set_memory_level(&tab.webview, false)?;
         if tab.suspended {

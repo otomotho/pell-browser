@@ -288,6 +288,14 @@ async fn menu_action(
 }
 
 #[tauri::command]
+async fn resize_menu(tabs: State<'_, Tabs>, height: f64) -> Result<(), String> {
+    tabs.0
+        .lock()
+        .map_err(|_| "tabs lock poisoned".to_string())?
+        .resize_menu(height)
+}
+
+#[tauri::command]
 async fn resolve_permission(
     app: AppHandle,
     tabs: State<'_, Tabs>,
@@ -512,6 +520,8 @@ pub fn run() {
             WebviewWindowBuilder::new(app, "main", WebviewUrl::default())
                 .title("Pell")
                 .inner_size(1280.0, 800.0)
+                // The chrome draws Zen's own titlebar and window buttons.
+                .decorations(false)
                 // The chrome owns its shortcuts (Ctrl+F opens our find bar,
                 // not WebView2's); content tabs keep the defaults.
                 .browser_accelerator_keys(false)
@@ -544,6 +554,7 @@ pub fn run() {
             tab_playing_audio,
             toggle_extension_popup,
             toggle_menu,
+            resize_menu,
             menu_action,
             resolve_permission,
             memory_usage,

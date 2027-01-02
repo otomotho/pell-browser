@@ -21,7 +21,17 @@ pnpm test:smoke       # CDP end-to-end test, see below
 
 ## Architecture
 
-- `src/` - the chrome UI (tab strip, address bar, hide-selector field, ad counter, extensions panel).
+- `src/` - the chrome UI, laid out like Zen Browser: a 186 px white sidebar
+  (toggle, "Space" workspace label, + New Tab row, vertical tabs with folders
+  for tab groups, History and New Tab footer buttons), a 38 px light toolbar
+  with back/forward/reload, a centered pill address field, the "..." menu and
+  the drawn window controls (the window is built with `decorations(false)`),
+  and the page in a rounded panel with an 8 px right/bottom margin. Hiding the
+  sidebar (`#sidebar` in the menu or the sidebar toggle) falls back to a top
+  tab strip. Active tab pill, sidebar geometry and colors follow Zen 1.28
+  light. The overlay menu/settings and the tab right-click menu share
+  `static/menu.html` in light style; the menu resizes to its view through
+  `resize_menu`.
 - `src-tauri/src/engine.rs` - `ContentEngine` trait + `TauriEngine`:
   one Tauri child webview per tab, positioned inside the content area.
 - `src-tauri/src/blocker.rs` - network-level ad/tracker filter:
@@ -44,9 +54,11 @@ pnpm test:smoke       # CDP end-to-end test, see below
   `reload_tab`, `activate_tab`, `set_bounds`, `apply_layout`, `tab_layout`,
   `hide_selector`, `find_in_page`, `stop_find`, `suspend_tab`, `resume_tab`,
   `blocked_count`, `extension_entries`, `install_extension`, `remove_extension`,
-  `restart_app`, `load_session`, `save_session`, `record_visit`,
-  `search_history`, `list_history`, `clear_history`, `list_bookmarks`,
-  `toggle_bookmark`, `is_bookmarked`).
+  `restart_app`, `resize_menu`, `toggle_menu`, `toggle_extension_popup`).
+- Child webviews are square HWNDs; on Windows `engine.rs` cuts their corners
+  with `SetWindowRgn` (5 px on tabs, 10-12 px on the menu/popup) by finding the
+  new `WRY_WEBVIEW` child wrapper after each `add_child`. Without a region the
+  Zen corners vanish, so keep the `round` helper calls on layout updates.
 - The chrome decides what is visible: one page, or up to four side by side in
   split view (draggable dividers), sent to the engine as a layout
   (`apply_layout`). Tabs show at the top or in a side panel; both use the

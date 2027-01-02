@@ -1,6 +1,7 @@
 <script lang="ts">
   import { invoke } from "@tauri-apps/api/core";
   import { listen } from "@tauri-apps/api/event";
+  import { getCurrentWindow } from "@tauri-apps/api/window";
   import { revealItemInDir } from "@tauri-apps/plugin-opener";
   import { relaunch } from "@tauri-apps/plugin-process";
   import { check, type Update } from "@tauri-apps/plugin-updater";
@@ -78,11 +79,35 @@
   // True while a saved session is being reopened: no save until it is complete.
   let restoring = false;
   let activeId: number | null = $state(null);
+  const activeFavicon = $derived(tabs.find((t) => t.id === activeId)?.favicon ?? null);
   let address = $state("");
   let blocked = $state(0);
   let host: HTMLDivElement;
 
   let sidebar = $state(localStorage.getItem("sidebar") !== "0");
+
+  // The window has no system title bar: the chrome draws its own controls.
+  const appWindow = getCurrentWindow();
+  let maximized = $state(false);
+
+  function minimizeWindow() {
+    appWindow.minimize().catch(console.error);
+  }
+
+  function toggleMaximizeWindow() {
+    appWindow.toggleMaximize().catch(console.error);
+  }
+
+  function closeWindow() {
+    appWindow.close().catch(console.error);
+  }
+
+  async function toggleSidebar() {
+    sidebar = !sidebar;
+    localStorage.setItem("sidebar", sidebar ? "1" : "0");
+    await tick();
+    syncBounds();
+  }
 
   // The overflow panel: everything that is not a daily control.
 
@@ -521,28 +546,32 @@
 
   function tabMenuAt(event: MouseEvent, id: number) {
     event.preventDefault();
-    const rect = contentRect();
-    // A small floating menu at the pointer, clamped inside the page area.
+    // A small floating menu at the pointer, clamped inside the window.
     const width = 220;
-    const height = 320;
+    const height = 272;
+    const title = tabs.find((t) => t.id === id)?.title ?? "Tab";
+    const query = new URLSearchParams({ tab: String(id), title });
     invoke("toggle_menu", {
-      url: new URL(`menu.html?tab=${id}`, location.href).href,
-      x: Math.min(event.clientX, rect.x + rect.width - width - 8),
-      y: Math.min(event.clientY, rect.y + rect.height - height - 8),
+      url: new URL(`menu.html?${query}`, location.href).href,
+      x: Math.max(4, Math.min(event.clientX, window.innerWidth - width - 4)),
+      y: Math.max(4, Math.min(event.clientY, window.innerHeight - height - 4)),
       width,
       height,
     }).catch(console.error);
   }
 
-  /// Opens the settings panel under the overflow button.
-  function toggleMenuPanel() {
-    const rect = contentRect();
+  /// Opens the menu panel under the overflow button (Zen's "..." menu).
+  function toggleMenuPanel(event: MouseEvent) {
+    const button = event.currentTarget as HTMLElement;
+    const rect = button.getBoundingClientRect();
+    const width = 300;
+    const x = Math.max(8, Math.min(rect.right - width, window.innerWidth - width - 8));
     invoke("toggle_menu", {
       url: new URL("menu.html", location.href).href,
-      x: rect.x + rect.width - 368,
-      y: rect.y + 8,
-      width: 360,
-      height: Math.min(620, rect.height - 16),
+      x,
+      y: 42,
+      width,
+      height: Math.min(620, window.innerHeight - 54),
     }).catch(console.error);
   }
 
@@ -1259,8 +1288,7 @@
         toggleAutoGroups();
         break;
       case "sidebar":
-        sidebar = !sidebar;
-        localStorage.setItem("sidebar", sidebar ? "1" : "0");
+        await toggleSidebar();
         break;
       case "split":
         await toggleSplit();
@@ -1328,6 +1356,10 @@
     const idleTimer = setInterval(discardIdleTabs, 15_000);
     window.addEventListener("resize", syncBounds);
     window.addEventListener("keydown", onKeydown);
+    appWindow.isMaximized().then((value) => (maximized = value)).catch(console.error);
+    const stopWindowResize = appWindow.onResized(() => {
+      appWindow.isMaximized().then((value) => (maximized = value)).catch(console.error);
+    });
 
     const stopTabUpdates = listen<TabInfo>("tab-updated", (event) => {
       tabs = tabs.map((t) =>
@@ -1405,6 +1437,7 @@
       clearInterval(idleTimer);
       window.removeEventListener("resize", syncBounds);
       window.removeEventListener("keydown", onKeydown);
+      stopWindowResize.then((unlisten) => unlisten());
       stopTabUpdates.then((unlisten) => unlisten());
       stopAdUpdates.then((unlisten) => unlisten());
       stopNewWindows.then((unlisten) => unlisten());
@@ -1415,14 +1448,27 @@
     };
   });
 </script>
+{#snippet newTabButton(vertical: boolean)}
+  {#if vertical}
+    <button id="new-tab" class="new-tab-row" type="button" onclick={() => newTab()} title="New tab (Ctrl+T)">
+      <svg viewBox="0 0 18 18" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true">
+        <path d="M9 3.5v11M3.5 9h11" />
+      </svg>
+      <span>New Tab</span>
+    </button>
+  {:else}
+    <button id="new-tab" class="new" type="button" onclick={() => newTab()} title="New tab (Ctrl+T)" aria-label="New tab">+</button>
+  {/if}
+{/snippet}
 
 {#snippet tabButton(tab: Tab)}
   <button
     class="tab"
     class:active={tab.id === activeId}
-    class:split={paneIds.includes(tab.id)}
+    class:split={paneIds.length > 1 && paneIds.includes(tab.id)}
     class:sleeping={tab.discarded}
     class:private={tab.private}
+    type="button"
     draggable="true"
     ondragstart={(e) => {
       e.dataTransfer?.setData("application/x-pell-tab", String(tab.id));
@@ -1443,23 +1489,27 @@
     title={tab.discarded ? `${tab.url} (asleep)` : tab.url}
   >
     {#if tab.favicon}
-      <img class="favicon" src={tab.favicon} alt="" />
+      <img class="favicon" src={tab.favicon} alt="" draggable="false" />
     {:else}
       <span class="favicon fallback">{(tab.title || "?").charAt(0).toUpperCase()}</span>
     {/if}
-    {#if tab.private}<span class="badge">P</span>{/if}
-    {#if tab.discarded}<span class="zzz">z</span>{/if}
+    {#if tab.private}<span class="badge" title="Private tab">P</span>{/if}
+    {#if tab.discarded}<span class="zzz" title="Asleep">z</span>{/if}
     <span class="title">{tab.title || "New tab"}</span>
     <span
       class="close"
       role="button"
       tabindex="0"
+      aria-label="Close tab"
       onclick={(e) => {
         e.stopPropagation();
         closeTab(tab.id);
       }}
       onkeydown={(e) => e.key === "Enter" && closeTab(tab.id)}
-    >x
+    >
+      <svg viewBox="0 0 10 10" width="10" height="10" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" aria-hidden="true">
+        <path d="M1.6 1.6l6.8 6.8M8.4 1.6l-6.8 6.8" />
+      </svg>
     </span>
   </button>
 {/snippet}
@@ -1470,8 +1520,13 @@
       class="group-toggle"
       type="button"
       onclick={() => toggleGroup(group.id)}
-      title={group.collapsed ? "v" : ">"}
-    >{group.collapsed ? "v" : ">"}</button>
+      title={group.collapsed ? "Expand group" : "Collapse group"}
+      aria-label={group.collapsed ? "Expand group" : "Collapse group"}
+    >
+      <svg class="chev" class:open={!group.collapsed} viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="M5.5 3.5 10 8l-4.5 4.5" />
+      </svg>
+    </button>
     <span class="group-dot" style="background: {group.color}"></span>
     {#if editingGroupId === group.id}
       <input
@@ -1494,117 +1549,175 @@
       <button class="group-name" type="button" onclick={() => toggleGroup(group.id)}>{group.name}</button>
     {/if}
     <span class="group-count">{tabsInGroup(group.id).length}</span>
-    <button class="group-action" type="button" onclick={() => startRename(group)} title="Rename group">edit</button>
-    <button class="group-action" type="button" onclick={() => ungroup(group.id)} title="Ungroup">x</button>
+    <button class="group-action" type="button" onclick={() => startRename(group)} title="Rename group" aria-label="Rename group">
+      <svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="M11.2 2.6a1.5 1.5 0 0 1 2.1 2.1L6 12l-3 .8.8-3z" />
+      </svg>
+    </button>
+    <button class="group-action" type="button" onclick={() => ungroup(group.id)} title="Ungroup" aria-label="Ungroup">
+      <svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" aria-hidden="true">
+        <path d="M4 4l8 8M12 4l-8 8" />
+      </svg>
+    </button>
   </div>
 {/snippet}
 
-{#snippet tabList(inline: boolean)}
-  {#if inline}
-    {#each ungroupedTabs() as tab (tab.id)}
-      {@render tabButton(tab)}
-    {/each}
-    {#each groups as group (group.id)}
-      <span class="group-run" class:open={!group.collapsed} style="--group-color: {group.color}">
-        <button
-          class="group-chip"
-          type="button"
-          onclick={() => toggleGroup(group.id)}
-          title={group.collapsed ? `Expand ${group.name}` : `Collapse ${group.name}`}
-        >
-          <span class="group-dot" style="background: {group.color}"></span>
-          <span class="group-chip-name">{group.name}</span>
-          <span class="group-count">{tabsInGroup(group.id).length}</span>
-        </button>
-        {#each visibleGroupTabs(group.id) as tab (tab.id)}
-          {@render tabButton(tab)}
-        {/each}
-      </span>
-    {/each}
-  {:else}
-    {#each ungroupedTabs() as tab (tab.id)}
-      {@render tabButton(tab)}
-    {/each}
-    {#each groups as group (group.id)}
-      <div class="group" style="--group-color: {group.color}">
-        {@render groupHeader(group)}
-        {#if visibleGroupTabs(group.id).length > 0}
-          <div class="group-tabs">
-            {#each visibleGroupTabs(group.id) as tab (tab.id)}
-              {@render tabButton(tab)}
-            {/each}
-          </div>
-        {/if}
-      </div>
-    {/each}
-  {/if}
-  <button id="new-tab" class="new" onclick={() => newTab()} title="New tab">+</button>
-  <button id="new-private" class="new" onclick={() => openTab("about:blank", false, true)} title="New private tab">P</button>
+{#snippet sideTabList()}
+  {@render newTabButton(true)}
+  {#each ungroupedTabs() as tab (tab.id)}
+    {@render tabButton(tab)}
+  {/each}
+  {#each groups as group (group.id)}
+    <div class="group" style="--group-color: {group.color}">
+      {@render groupHeader(group)}
+      {#if visibleGroupTabs(group.id).length > 0}
+        <div class="group-tabs">
+          {#each visibleGroupTabs(group.id) as tab (tab.id)}
+            {@render tabButton(tab)}
+          {/each}
+        </div>
+      {/if}
+    </div>
+  {/each}
 {/snippet}
 
-<div class="shell">
-  {#if switcherOpen}
-    <div class="switcher" role="dialog" tabindex="-1" aria-label="Switch tab">
-      <input
-        id="switcher-input"
-        bind:this={switcherInput}
-        bind:value={switcherQuery}
-        placeholder="Switch tab..."
-        spellcheck="false"
-        oninput={() => (switcherIndex = 0)}
-        onkeydown={switcherKey}
-      />
-      <ul>
-        {#each switcherResults as tab, index (tab.id)}
-          <li>
-            <button class:selected={index === switcherIndex} onclick={() => chooseSwitcherTab(tab.id)}>
-              <span class="switcher-title">{tab.title || "New tab"}</span>
-              <span class="switcher-url">{tab.url}</span>
-            </button>
-          </li>
-        {:else}
-          <li class="muted">No tab matches.</li>
-        {/each}
-      </ul>
-    </div>
-  {/if}
+{#snippet topTabList()}
+  {#each ungroupedTabs() as tab (tab.id)}
+    {@render tabButton(tab)}
+  {/each}
+  {#each groups as group (group.id)}
+    <span class="group-run" class:open={!group.collapsed} style="--group-color: {group.color}">
+      <button
+        class="group-chip"
+        type="button"
+        onclick={() => toggleGroup(group.id)}
+        title={group.collapsed ? `Expand ${group.name}` : `Collapse ${group.name}`}
+      >
+        <span class="group-dot" style="background: {group.color}"></span>
+        <span class="group-chip-name">{group.name}</span>
+        <span class="group-count">{tabsInGroup(group.id).length}</span>
+      </button>
+      {#each visibleGroupTabs(group.id) as tab (tab.id)}
+        {@render tabButton(tab)}
+      {/each}
+    </span>
+  {/each}
+  {@render newTabButton(false)}
+  <button id="new-private" class="new" type="button" onclick={() => openTab("about:blank", false, true)} title="New private tab" aria-label="New private tab">P</button>
+{/snippet}
 
-  {#if !sidebar}
-    <nav class="tabs">{@render tabList(true)}</nav>
-  {/if}
-
-  <div class="middle">
-    {#if sidebar}
-      <aside class="side">{@render tabList(false)}</aside>
-    {/if}
-
-    <div class="main">
-      <div class="bar">
-        <svg class="brand" viewBox="0 0 512 512" aria-hidden="true">
-          <defs>
-            <linearGradient id="brand-mist" x1="0" y1="0" x2="0.7" y2="1">
-              <stop offset="0" stop-color="#c7caff" />
-              <stop offset="1" stop-color="#8f94e6" />
-            </linearGradient>
-          </defs>
-          <rect width="512" height="512" rx="116" fill="#17171b" />
-          <ellipse cx="256" cy="268" rx="148" ry="128" fill="url(#brand-mist)" />
-          <ellipse cx="288" cy="232" rx="96" ry="76" fill="#eef0ff" opacity="0.35" />
-        </svg>
-        <button id="back" type="button" onclick={back} disabled={activeId === null} title="Back">&lt;</button>
-        <button id="forward" type="button" onclick={forward} disabled={activeId === null} title="Forward">&gt;</button>
-        <button id="reload" type="button" onclick={reload} disabled={activeId === null} title="Reload" aria-label="Reload">
-          <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
-            <path d="M13 8a5 5 0 1 1-1.6-3.7" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" />
-            <path d="M12.9 2.4v3.1h-3.1" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" />
+<div class="shell" class:no-sidebar={!sidebar}>
+  {#if sidebar}
+    <aside class="side">
+      <div class="side-top" data-tauri-drag-region>
+        <button
+          id="sidebar-toggle"
+          class="tb-btn"
+          type="button"
+          onclick={() => toggleSidebar()}
+          title="Hide sidebar"
+          aria-label="Hide sidebar"
+        >
+          <svg viewBox="0 0 18 18" width="16" height="16" fill="none" aria-hidden="true">
+            <rect x="1.6" y="2.6" width="14.8" height="12.8" rx="2.8" fill="none" stroke="currentColor" stroke-width="1.3" />
+            <path d="M6.4 3.2v11.6" stroke="currentColor" stroke-width="1.3" />
+            <path d="M3.4 5.2c0-.9.7-1.6 1.6-1.6h.5v10.8h-.5c-.9 0-1.6-.7-1.6-1.6z" fill="currentColor" />
           </svg>
         </button>
-        <div class="address-wrap">
+      </div>
+      <div class="workspace-head" data-tauri-drag-region>
+        <span class="workspace-name" data-tauri-drag-region>Space</span>
+      </div>
+      <div class="workspace-sep"></div>
+      <div class="side-tabs" data-tauri-drag-region>
+        {@render sideTabList()}
+      </div>
+      <div class="side-foot">
+        <button
+          id="library-button"
+          class="tb-btn"
+          type="button"
+          onclick={() => toggleHistory().catch(console.error)}
+          title="History (Ctrl+Y)"
+          aria-label="History"
+        >
+          <svg viewBox="0 0 18 18" width="17" height="17" fill="currentColor" aria-hidden="true">
+            <path d="M13.9 2.1a.9.9 0 0 1 1.3 1.3L11.7 7 10 5.3z" />
+            <path d="M9.3 6.4l2.3 2.3c-.2 2.1-1.6 4.2-3.7 5.2-1.1.6-2.3.8-3.2.9-.6.1-1-.4-.8-.9.4-1.2.6-2.2.9-3.2.4-1.4 1.2-2.3 2.1-3 .7-.6 1.5-1 2.4-1.3z" />
+          </svg>
+        </button>
+        <button
+          id="new-tab-bottom"
+          class="tb-btn"
+          type="button"
+          onclick={() => newTab()}
+          title="New tab (Ctrl+T)"
+          aria-label="New tab"
+        >
+          <svg viewBox="0 0 18 18" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true">
+            <path d="M9 3.5v11M3.5 9h11" />
+          </svg>
+        </button>
+      </div>
+    </aside>
+  {/if}
+
+  <div class="main">
+    {#if !sidebar}
+      <nav class="tabs" aria-label="Tabs">{@render topTabList()}</nav>
+    {/if}
+
+    <div class="bar" data-tauri-drag-region>
+      {#if !sidebar}
+        <button
+          id="sidebar-open"
+          class="tb-btn"
+          type="button"
+          onclick={() => toggleSidebar()}
+          title="Show sidebar"
+          aria-label="Show sidebar"
+        >
+          <svg viewBox="0 0 18 18" width="16" height="16" fill="none" aria-hidden="true">
+            <rect x="1.6" y="2.6" width="14.8" height="12.8" rx="2.8" fill="none" stroke="currentColor" stroke-width="1.3" />
+            <path d="M6.4 3.2v11.6" stroke="currentColor" stroke-width="1.3" />
+            <path d="M3.4 5.2c0-.9.7-1.6 1.6-1.6h.5v10.8h-.5c-.9 0-1.6-.7-1.6-1.6z" fill="currentColor" />
+          </svg>
+        </button>
+      {/if}
+      <button id="back" class="tb-btn nav-btn" type="button" onclick={back} disabled={activeId === null} title="Back" aria-label="Back">
+        <svg viewBox="0 0 18 18" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M9.2 3.4 3.6 9l5.6 5.6M4.2 9h10.2" />
+        </svg>
+      </button>
+      <button id="forward" class="tb-btn nav-btn" type="button" onclick={forward} disabled={activeId === null} title="Forward" aria-label="Forward">
+        <svg viewBox="0 0 18 18" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M8.8 3.4 14.4 9l-5.6 5.6M13.8 9H3.6" />
+        </svg>
+      </button>
+      <button id="reload" class="tb-btn nav-btn" type="button" onclick={reload} disabled={activeId === null} title="Reload" aria-label="Reload">
+        <svg viewBox="0 0 18 18" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M14.7 9a5.7 5.7 0 1 1-1.68-4.03" />
+          <path d="M14.5 2.7v3.3h-3.3" />
+        </svg>
+      </button>
+
+      <div class="address-wrap" data-tauri-drag-region>
+        <div class="address-box">
+          <span class="address-icon" aria-hidden="true">
+            {#if activeFavicon}
+              <img src={activeFavicon} alt="" />
+            {:else}
+              <svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.2" aria-hidden="true">
+                <circle cx="8" cy="8" r="5.6" />
+                <path d="M2.5 8h11M8 2.4c1.5 1.5 2.3 3.4 2.3 5.6S9.5 12.1 8 13.6C6.5 12.1 5.7 10.2 5.7 8S6.5 3.9 8 2.4z" />
+              </svg>
+            {/if}
+          </span>
           <input
             id="address"
             bind:this={addressInput}
             value={address}
-            placeholder="Address or search"
+            placeholder="Search or enter address"
             spellcheck="false"
             autocomplete="off"
             oninput={(event) => {
@@ -1622,227 +1735,286 @@
             onclick={bookmarkCurrent}
             disabled={activeId === null}
             title="Bookmark this page"
-          >{currentBookmarked ? "[*]" : "[ ]"}</button>
+            aria-label="Bookmark this page"
+          >
+            <svg viewBox="0 0 18 18" width="16" height="16" fill={currentBookmarked ? "currentColor" : "none"} stroke="currentColor" stroke-width="1.3" stroke-linejoin="round" aria-hidden="true">
+              <path d="M9 2.5l2 4.1 4.5.6-3.3 3.2.8 4.5L9 12.7l-4 2.1.8-4.5L2.5 7.2 7 6.6z" />
+            </svg>
+          </button>
         </div>
-        <button
-          id="menu-toggle"
-          type="button"
-          onclick={() => toggleMenuPanel()}
-          title="More"
-        >...</button>
       </div>
 
-      {#if suggestionsOpen && suggestions.length > 0}
-        <ul class="suggestions">
-          {#each suggestions as entry, index (entry.url + entry.at)}
+      <button id="menu-toggle" class="tb-btn" type="button" onclick={(e) => toggleMenuPanel(e)} title="More" aria-label="Menu">
+        <svg viewBox="0 0 18 18" width="18" height="18" fill="currentColor" aria-hidden="true">
+          <circle cx="3.6" cy="9" r="1.4" />
+          <circle cx="9" cy="9" r="1.4" />
+          <circle cx="14.4" cy="9" r="1.4" />
+        </svg>
+      </button>
+
+      <div class="win-controls">
+        <button type="button" onclick={minimizeWindow} title="Minimize" aria-label="Minimize">
+          <svg viewBox="0 0 10 10" width="10" height="10" aria-hidden="true">
+            <path d="M0.5 5h9" fill="none" stroke="currentColor" stroke-width="1" />
+          </svg>
+        </button>
+        <button type="button" onclick={toggleMaximizeWindow} title={maximized ? "Restore" : "Maximize"} aria-label={maximized ? "Restore" : "Maximize"}>
+          {#if maximized}
+            <svg viewBox="0 0 10 10" width="10" height="10" fill="none" stroke="currentColor" stroke-width="1" aria-hidden="true">
+              <rect x="0.5" y="2.5" width="7" height="7" />
+              <path d="M2.5 2.5v-2h7v7h-2" />
+            </svg>
+          {:else}
+            <svg viewBox="0 0 10 10" width="10" height="10" fill="none" stroke="currentColor" stroke-width="1" aria-hidden="true">
+              <rect x="0.5" y="0.5" width="9" height="9" />
+            </svg>
+          {/if}
+        </button>
+        <button id="win-close" type="button" onclick={closeWindow} title="Close" aria-label="Close">
+          <svg viewBox="0 0 10 10" width="10" height="10" aria-hidden="true">
+            <path d="M0.5 0.5l9 9M9.5 0.5l-9 9" fill="none" stroke="currentColor" stroke-width="1" />
+          </svg>
+        </button>
+      </div>
+    </div>
+
+    {#if switcherOpen}
+      <div class="switcher" role="dialog" tabindex="-1" aria-label="Switch tab">
+        <input
+          id="switcher-input"
+          bind:this={switcherInput}
+          bind:value={switcherQuery}
+          placeholder="Switch tab..."
+          spellcheck="false"
+          oninput={() => (switcherIndex = 0)}
+          onkeydown={switcherKey}
+        />
+        <ul>
+          {#each switcherResults as tab, index (tab.id)}
             <li>
-              <button
-                type="button"
-                class:selected={index === suggestionIndex}
-                onmousedown={(event) => event.preventDefault()}
-                onclick={() => chooseSuggestion(entry)}
-              >
-                <span class="suggestion-title">{entry.title || entry.url}</span>
-                <span class="suggestion-url">{entry.url}</span>
+              <button type="button" class:selected={index === switcherIndex} onclick={() => chooseSwitcherTab(tab.id)}>
+                <span class="switcher-title">{tab.title || "New tab"}</span>
+                <span class="switcher-url">{tab.url}</span>
               </button>
             </li>
+          {:else}
+            <li class="muted">No tab matches.</li>
           {/each}
         </ul>
-      {/if}
-
-      {#if permission}
-        <div class="permission" role="alertdialog" aria-label="Site permission">
-          <span class="permission-site">{permission.origin}</span>
-          <span>wants to use <strong>{permission.kind}</strong></span>
-          <span class="permission-actions">
-            <button id="permission-allow" type="button" onclick={() => answerPermission(true, false)}>Allow</button>
-            <button id="permission-block" type="button" onclick={() => answerPermission(false, false)}>Block</button>
-            <button id="permission-always" type="button" onclick={() => answerPermission(true, true)}>Always allow</button>
-            <button id="permission-never" type="button" onclick={() => answerPermission(false, true)}>Always block</button>
-          </span>
-        </div>
-      {/if}
-
-      {#if findOpen}
-        <div class="find">
-          <input
-            id="find-input"
-            bind:this={findInput}
-            bind:value={findQuery}
-            placeholder="Find in page"
-            spellcheck="false"
-            oninput={runFind}
-            onkeydown={(e) => {
-              if (e.key === "Enter") {
-                e.preventDefault();
-                stepFind(!e.shiftKey);
-              } else if (e.key === "Escape") {
-                e.preventDefault();
-                closeFind();
-              }
-            }}
-          />
-          <span id="find-count" class="count">
-            {#if findQuery && findCount === 0}0{:else if findCount > 0}{findActive > 0 ? `${findActive}/${findCount}` : findCount}{/if}
-          </span>
-          <button type="button" onclick={() => stepFind(false)} title="Previous match" disabled={!findQuery}>&lt;</button>
-          <button type="button" onclick={() => stepFind(true)} title="Next match" disabled={!findQuery}>&gt;</button>
-          <button type="button" onclick={closeFind} title="Close find">x</button>
-        </div>
-      {/if}
-
-      {#if showHistory}
-        <section class="panel">
-          <div class="panel-head">
-            <input
-              class="panel-search"
-              value={historyQuery}
-              oninput={(event) => {
-                historyQuery = (event.currentTarget as HTMLInputElement).value;
-                loadHistory(historyQuery);
-              }}
-              placeholder="Search history..."
-              spellcheck="false"
-              autocomplete="off"
-            />
-            <button type="button" onclick={clearHistory}>Clear history</button>
-            <button type="button" onclick={toggleHistory}>Close</button>
-          </div>
-          <ul>
-            {#each historyEntries as entry (entry.url + entry.at)}
-              <li>
-                <button type="button" class="entry" onclick={() => openSaved(entry)} title={entry.url}>
-                  <span class="entry-title">{entry.title || entry.url}</span>
-                  <span class="entry-url">{entry.url}</span>
-                </button>
-              </li>
-            {:else}
-              <li class="muted">No history yet.</li>
-            {/each}
-          </ul>
-        </section>
-      {/if}
-
-      {#if showBookmarks}
-        <section class="panel">
-          <div class="panel-head">
-            <span class="panel-title">Bookmarks</span>
-            <button type="button" onclick={bookmarkCurrent} disabled={activeId === null}>
-              {currentBookmarked ? "[*]" : "[ ]"}
-            </button>
-            <button type="button" onclick={toggleBookmarks}>Close</button>
-          </div>
-          <ul>
-            {#each bookmarkEntries as entry (entry.url)}
-              <li class="bookmark">
-                <button type="button" class="entry" onclick={() => openSaved(entry)} title={entry.url}>
-                  <span class="entry-title">{entry.title || entry.url}</span>
-                  <span class="entry-url">{entry.url}</span>
-                </button>
-                <button type="button" class="remove" onclick={() => removeBookmark(entry)} title="Remove bookmark">x</button>
-              </li>
-            {:else}
-              <li class="muted">No bookmarks yet.</li>
-            {/each}
-          </ul>
-        </section>
-      {/if}
-
-      {#if showExtensions}
-        <section class="extensions">
-          <form class="install" onsubmit={installExtension}>
-            <input
-              bind:value={extensionInput}
-              placeholder="Chrome Web Store URL or extension id"
-              spellcheck="false"
-            />
-            <button type="submit" disabled={extensionBusy || !extensionInput.trim()}>
-              {extensionBusy ? "Installing..." : "Install"}
-            </button>
-            <button type="button" onclick={restartApp} title="Restart to load installed extensions">
-              Restart
-            </button>
-          </form>
-          <p class="limits">
-            The download comes from Google's official update endpoint and the CRX header is checked
-            against the id. The CRX signature is not verified.
-          </p>
-          {#each extensionEntries as entry (entry.folder)}
-            <div class="extension">
-              <span class="ext-text">
-                <span>{entry.name}</span>
-                <span class="ext-id">{entry.id ?? "not loaded"}</span>
-              </span>
-              <span class="ext-actions">
-                <button
-                  class="popup"
-                  data-name={entry.folder}
-                  disabled={!entry.id || !entry.popup}
-                  onclick={() => openPopup(entry)}
-                >
-                  Popup
-                </button>
-                <button class="folder" data-name={entry.folder} onclick={() => revealExtension(entry)}>
-                  Folder
-                </button>
-                <button class="remove" data-name={entry.folder} onclick={() => removeExtension(entry)}>
-                  Remove
-                </button>
-              </span>
-            </div>
-          {:else}
-            <p>No extension in the Extensions folder.</p>
-          {/each}
-          {#if extensionMessage}
-            <p class="message">{extensionMessage}</p>
-          {/if}
-        </section>
-      {/if}
-
-      {#if showDownloads}
-        <section class="downloads">
-          {#each downloads as item (item.id)}
-            <div class="download" data-id={item.id}>
-              <span class="file" title={item.url}>{item.file || item.url}</span>
-              <span class="state">{item.state}</span>
-              <span class="path" title={item.path}>{item.path}</span>
-            </div>
-          {:else}
-            <p>No download yet.</p>
-          {/each}
-        </section>
-      {/if}
-
-      <div
-        class="content"
-        role="tabpanel"
-        tabindex="-1"
-        bind:this={host}
-        ondragover={dragOver}
-        ondragleave={dragLeave}
-        ondrop={dropTab}
-      >
-        {#each model.dividers as divider, index (index)}
-          <div
-            class="divider"
-            class:vertical={divider.vertical}
-            style={divider.vertical
-              ? `left:${divider.position - hostRect.x - GAP / 2}px`
-              : `top:${divider.position - hostRect.y - GAP / 2}px`}
-            onpointerdown={(e) => startDrag(e, index, divider.vertical)}
-            onpointermove={moveDrag}
-            onpointerup={endDrag}
-            role="separator"
-            aria-orientation={divider.vertical ? "vertical" : "horizontal"}
-          ></div>
-        {/each}
-        {#if dropZone}
-          <div class="drop-zone {dropZone}"></div>
-        {/if}
-        {#if activeId === null}
-          <p class="empty">No tab open.</p>
-        {/if}
       </div>
+    {/if}
+
+    {#if suggestionsOpen && suggestions.length > 0}
+      <ul class="suggestions">
+        {#each suggestions as entry, index (entry.url + entry.at)}
+          <li>
+            <button
+              type="button"
+              class:selected={index === suggestionIndex}
+              onmousedown={(event) => event.preventDefault()}
+              onclick={() => chooseSuggestion(entry)}
+            >
+              <span class="suggestion-title">{entry.title || entry.url}</span>
+              <span class="suggestion-url">{entry.url}</span>
+            </button>
+          </li>
+        {/each}
+      </ul>
+    {/if}
+
+    {#if permission}
+      <div class="permission" role="alertdialog" aria-label="Site permission">
+        <span class="permission-site">{permission.origin}</span>
+        <span>wants to use <strong>{permission.kind}</strong></span>
+        <span class="permission-actions">
+          <button id="permission-allow" type="button" onclick={() => answerPermission(true, false)}>Allow</button>
+          <button id="permission-block" type="button" onclick={() => answerPermission(false, false)}>Block</button>
+          <button id="permission-always" type="button" onclick={() => answerPermission(true, true)}>Always allow</button>
+          <button id="permission-never" type="button" onclick={() => answerPermission(false, true)}>Always block</button>
+        </span>
+      </div>
+    {/if}
+
+    {#if findOpen}
+      <div class="find">
+        <input
+          id="find-input"
+          bind:this={findInput}
+          bind:value={findQuery}
+          placeholder="Find in page"
+          spellcheck="false"
+          oninput={runFind}
+          onkeydown={(e) => {
+            if (e.key === "Enter") {
+              e.preventDefault();
+              stepFind(!e.shiftKey);
+            } else if (e.key === "Escape") {
+              e.preventDefault();
+              closeFind();
+            }
+          }}
+        />
+        <span id="find-count" class="count">
+          {#if findQuery && findCount === 0}0{:else if findCount > 0}{findActive > 0 ? `${findActive}/${findCount}` : findCount}{/if}
+        </span>
+        <button type="button" onclick={() => stepFind(false)} title="Previous match" aria-label="Previous match" disabled={!findQuery}>&lt;</button>
+        <button type="button" onclick={() => stepFind(true)} title="Next match" aria-label="Next match" disabled={!findQuery}>&gt;</button>
+        <button type="button" onclick={closeFind} title="Close find" aria-label="Close find">x</button>
+      </div>
+    {/if}
+
+    {#if showHistory}
+      <section class="panel">
+        <div class="panel-head">
+          <input
+            class="panel-search"
+            value={historyQuery}
+            oninput={(event) => {
+              historyQuery = (event.currentTarget as HTMLInputElement).value;
+              loadHistory(historyQuery);
+            }}
+            placeholder="Search history..."
+            spellcheck="false"
+            autocomplete="off"
+          />
+          <button type="button" onclick={clearHistory}>Clear history</button>
+          <button type="button" onclick={toggleHistory}>Close</button>
+        </div>
+        <ul>
+          {#each historyEntries as entry (entry.url + entry.at)}
+            <li>
+              <button type="button" class="entry" onclick={() => openSaved(entry)} title={entry.url}>
+                <span class="entry-title">{entry.title || entry.url}</span>
+                <span class="entry-url">{entry.url}</span>
+              </button>
+            </li>
+          {:else}
+            <li class="muted">No history yet.</li>
+          {/each}
+        </ul>
+      </section>
+    {/if}
+
+    {#if showBookmarks}
+      <section class="panel">
+        <div class="panel-head">
+          <span class="panel-title">Bookmarks</span>
+          <button type="button" onclick={bookmarkCurrent} disabled={activeId === null} title="Bookmark this page">
+            {currentBookmarked ? "[*]" : "[ ]"}
+          </button>
+          <button type="button" onclick={toggleBookmarks}>Close</button>
+        </div>
+        <ul>
+          {#each bookmarkEntries as entry (entry.url)}
+            <li class="bookmark">
+              <button type="button" class="entry" onclick={() => openSaved(entry)} title={entry.url}>
+                <span class="entry-title">{entry.title || entry.url}</span>
+                <span class="entry-url">{entry.url}</span>
+              </button>
+              <button type="button" class="remove" onclick={() => removeBookmark(entry)} title="Remove bookmark">x</button>
+            </li>
+          {:else}
+            <li class="muted">No bookmarks yet.</li>
+          {/each}
+        </ul>
+      </section>
+    {/if}
+
+    {#if showExtensions}
+      <section class="extensions">
+        <form class="install" onsubmit={installExtension}>
+          <input
+            bind:value={extensionInput}
+            placeholder="Chrome Web Store URL or extension id"
+            spellcheck="false"
+          />
+          <button type="submit" disabled={extensionBusy || !extensionInput.trim()}>
+            {extensionBusy ? "Installing..." : "Install"}
+          </button>
+          <button type="button" onclick={restartApp} title="Restart to load installed extensions">
+            Restart
+          </button>
+        </form>
+        <p class="limits">
+          The download comes from Google's official update endpoint and the CRX header is checked
+          against the id. The CRX signature is not verified.
+        </p>
+        {#each extensionEntries as entry (entry.folder)}
+          <div class="extension">
+            <span class="ext-text">
+              <span>{entry.name}</span>
+              <span class="ext-id">{entry.id ?? "not loaded"}</span>
+            </span>
+            <span class="ext-actions">
+              <button
+                class="popup"
+                type="button"
+                data-name={entry.folder}
+                disabled={!entry.id || !entry.popup}
+                onclick={() => openPopup(entry)}
+              >
+                Popup
+              </button>
+              <button class="folder" type="button" data-name={entry.folder} onclick={() => revealExtension(entry)}>
+                Folder
+              </button>
+              <button class="remove" type="button" data-name={entry.folder} onclick={() => removeExtension(entry)}>
+                Remove
+              </button>
+            </span>
+          </div>
+        {:else}
+          <p>No extension in the Extensions folder.</p>
+        {/each}
+        {#if extensionMessage}
+          <p class="message">{extensionMessage}</p>
+        {/if}
+      </section>
+    {/if}
+
+    {#if showDownloads}
+      <section class="downloads">
+        {#each downloads as item (item.id)}
+          <div class="download" data-id={item.id}>
+            <span class="file" title={item.url}>{item.file || item.url}</span>
+            <span class="state">{item.state}</span>
+            <span class="path" title={item.path}>{item.path}</span>
+          </div>
+        {:else}
+          <p>No download yet.</p>
+        {/each}
+      </section>
+    {/if}
+
+    <div
+      class="content"
+      role="tabpanel"
+      tabindex="-1"
+      bind:this={host}
+      ondragover={dragOver}
+      ondragleave={dragLeave}
+      ondrop={dropTab}
+    >
+      {#each model.dividers as divider, index (index)}
+        <div
+          class="divider"
+          class:vertical={divider.vertical}
+          style={divider.vertical
+            ? `left:${divider.position - hostRect.x - GAP / 2}px`
+            : `top:${divider.position - hostRect.y - GAP / 2}px`}
+          onpointerdown={(e) => startDrag(e, index, divider.vertical)}
+          onpointermove={moveDrag}
+          onpointerup={endDrag}
+          role="separator"
+          aria-orientation={divider.vertical ? "vertical" : "horizontal"}
+        ></div>
+      {/each}
+      {#if dropZone}
+        <div class="drop-zone {dropZone}"></div>
+      {/if}
+      {#if activeId === null}
+        <p class="empty">No tab open.</p>
+      {/if}
     </div>
   </div>
 </div>
@@ -1852,56 +2024,461 @@
     margin: 0;
     height: 100%;
     overflow: hidden;
+    background: #ffffff;
+  }
+
+  :global(*),
+  :global(*::before),
+  :global(*::after) {
+    box-sizing: border-box;
   }
 
   :global(:root) {
-    font-family: Inter, "Segoe UI", system-ui, sans-serif;
+    font-family: "Segoe UI", Inter, system-ui, sans-serif;
     font-size: 14px;
-    color: #e6e6e6;
-    background: #1b1b1f;
+    color-scheme: light;
+    color: rgba(21, 21, 22, 0.9);
+    background: #ffffff;
+    --text: rgba(21, 21, 22, 0.9);
+    --muted: rgba(21, 21, 22, 0.62);
+    --faint: rgba(21, 21, 22, 0.45);
+    --hover: rgba(16, 16, 16, 0.07);
+    --pressed: rgba(16, 16, 16, 0.12);
+    --pill: rgba(21, 21, 23, 0.07);
+    --line: rgba(21, 21, 22, 0.1);
+    --accent: rgb(87, 87, 164);
+    --shadow-menu: 0 10px 30px rgba(0, 0, 0, 0.16), 0 1px 3px rgba(0, 0, 0, 0.1);
   }
 
   .shell {
     display: flex;
-    flex-direction: column;
     height: 100vh;
+    width: 100%;
+    background: #ffffff;
+    color: var(--text);
   }
 
-  .middle {
+  /* ---------- Sidebar (Zen's left column) ---------- */
+  .side {
+    flex: 0 0 186px;
+    width: 186px;
+    height: 100%;
     display: flex;
+    flex-direction: column;
+    padding: 0 5px 5px;
+    background: #ffffff;
+    user-select: none;
+  }
+
+  .side-top {
+    flex: 0 0 38px;
+    height: 38px;
+    display: flex;
+    align-items: center;
+  }
+
+  .tb-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    padding: 0;
+    border: none;
+    border-radius: 8px;
+    background: transparent;
+    color: rgba(21, 21, 22, 0.82);
+    font: inherit;
+    cursor: pointer;
+    transition: background 0.1s;
+  }
+
+  .tb-btn:hover:not(:disabled) {
+    background: var(--hover);
+  }
+
+  .tb-btn:active:not(:disabled) {
+    background: var(--pressed);
+  }
+
+  .tb-btn:disabled {
+    opacity: 0.5;
+    cursor: default;
+  }
+
+  .side-top .tb-btn {
+    width: 30px;
+    height: 28px;
+  }
+
+  .workspace-head {
+    flex: 0 0 44px;
+    height: 44px;
+    margin: 2px -5px 0;
+    padding: 0 12px 0 16px;
+    display: flex;
+    align-items: center;
+  }
+
+  .workspace-name {
+    display: block;
+    width: 100%;
+    overflow: hidden;
+    color: var(--muted);
+    font-size: 13px;
+    font-weight: 600;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+  }
+
+  .workspace-sep {
+    position: relative;
+    flex: 0 0 22px;
+    height: 22px;
+    margin: 0 -5px;
+  }
+
+  .workspace-sep::after {
+    content: "";
+    position: absolute;
+    left: 5px;
+    right: 5px;
+    top: 50%;
+    height: 1px;
+    background: #e5e5e5;
+  }
+
+  .side-tabs {
     flex: 1;
     min-height: 0;
-  }
-
-  .main {
     display: flex;
     flex-direction: column;
-    flex: 1;
-    min-width: 0;
+    overflow-x: hidden;
+    overflow-y: auto;
+    padding-bottom: 8px;
+    scrollbar-width: thin;
+    scrollbar-color: rgba(21, 21, 22, 0.2) transparent;
   }
 
+  .side-foot {
+    flex: 0 0 28px;
+    height: 28px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+  }
+
+  .side-foot .tb-btn {
+    width: 28px;
+    height: 28px;
+  }
+
+  /* Zen's "+ New Tab" row in the sidebar. */
+  .new-tab-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    width: 172px;
+    height: 36px;
+    margin: 2px;
+    padding: 0 8px;
+    border: none;
+    border-radius: 14px;
+    background: transparent;
+    color: rgba(21, 21, 22, 0.62);
+    font: inherit;
+    font-size: 14px;
+    cursor: pointer;
+    flex: 0 0 36px;
+    transition: background 0.12s;
+  }
+
+  .new-tab-row:hover {
+    background: var(--hover);
+  }
+
+  .new-tab-row svg {
+    flex: 0 0 16px;
+  }
+
+  /* ---------- Tabs, shared ---------- */
+  .tab {
+    cursor: pointer;
+    font: inherit;
+  }
+
+  .favicon {
+    flex: 0 0 16px;
+    width: 16px;
+    height: 16px;
+    border-radius: 4px;
+    object-fit: contain;
+  }
+
+  .favicon.fallback {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    background: rgba(21, 21, 22, 0.07);
+    color: rgba(21, 21, 22, 0.62);
+    font-size: 9px;
+    font-weight: 600;
+  }
+
+  .badge {
+    flex: none;
+    margin-left: -5px;
+    margin-right: 5px;
+    color: var(--accent);
+    font-size: 10px;
+    font-weight: 700;
+  }
+
+  .zzz {
+    flex: none;
+    margin-left: -5px;
+    margin-right: 5px;
+    color: var(--muted);
+    font-size: 11px;
+    font-style: italic;
+  }
+
+  .close {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+  }
+
+  /* ---------- Vertical tabs in the sidebar ---------- */
+  .side .tab {
+    position: relative;
+    display: flex;
+    align-items: center;
+    flex: 0 0 40px;
+    width: 176px;
+    height: 40px;
+    margin: 0;
+    padding: 2px 8px;
+    border: none;
+    background: transparent;
+    color: var(--text);
+    font-size: 14px;
+    text-align: left;
+  }
+
+  .side .tab::before {
+    content: "";
+    position: absolute;
+    inset: 2px;
+    border-radius: 14px;
+    background: transparent;
+    pointer-events: none;
+    transition: background 0.12s;
+  }
+
+  .side .tab > * {
+    position: relative;
+  }
+
+  .side .tab:hover::before {
+    background: var(--hover);
+  }
+
+  .side .tab.active::before {
+    background: rgba(255, 255, 255, 0.74);
+    box-shadow:
+      0 0 1px rgba(0, 0, 0, 0.15),
+      0 1px 2px rgba(0, 0, 0, 0.2);
+  }
+
+  .side .tab.split::before {
+    box-shadow: inset 0 0 0 1.5px rgba(87, 87, 164, 0.55);
+  }
+
+  .side .tab.active.split::before {
+    box-shadow:
+      0 0 1px rgba(0, 0, 0, 0.15),
+      0 1px 2px rgba(0, 0, 0, 0.2),
+      inset 0 0 0 1.5px rgba(87, 87, 164, 0.6);
+  }
+
+  .side .tab.sleeping {
+    opacity: 0.55;
+  }
+
+  .side .tab.private::before {
+    border: 1px dashed rgba(87, 87, 164, 0.55);
+  }
+
+  .side .tab .favicon {
+    margin-left: 3px;
+    margin-right: 10px;
+  }
+
+  .side .tab .title {
+    flex: 1;
+    min-width: 0;
+    padding-right: 16px;
+    overflow: hidden;
+    font-size: 14px;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .side .tab .close {
+    position: absolute;
+    right: 10px;
+    top: 50%;
+    transform: translateY(-50%);
+    width: 18px;
+    height: 18px;
+    border-radius: 6px;
+    color: rgba(21, 21, 22, 0.72);
+    opacity: 0;
+    transition: opacity 0.12s, background 0.12s;
+  }
+
+  .side .tab:hover .close,
+  .side .tab .close:focus-visible {
+    opacity: 1;
+  }
+
+  .side .tab .close:hover {
+    background: rgba(16, 16, 16, 0.1);
+  }
+
+  /* Tab groups read as Zen folders in the sidebar. */
+  .side .group {
+    display: flex;
+    flex-direction: column;
+    margin: 4px 0 0 4px;
+    padding-left: 4px;
+    border-left: 2px solid color-mix(in srgb, var(--group-color, #5b8def) 70%, transparent);
+  }
+
+  .side .group-tabs {
+    display: flex;
+    flex-direction: column;
+  }
+
+  .side .group .tab {
+    width: 100%;
+  }
+
+  .group-head {
+    display: flex;
+    align-items: center;
+    gap: 3px;
+    height: 30px;
+    margin-bottom: 2px;
+    padding: 0 4px 0 2px;
+    border-radius: 8px;
+    color: var(--muted);
+    font-size: 12px;
+    white-space: nowrap;
+  }
+
+  .group-head:hover {
+    background: var(--hover);
+    color: var(--text);
+  }
+
+  .group-toggle,
+  .group-name,
+  .group-action {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    padding: 0;
+    border: none;
+    border-radius: 6px;
+    background: transparent;
+    color: inherit;
+    font: inherit;
+    cursor: pointer;
+  }
+
+  .group-toggle {
+    width: 20px;
+    height: 20px;
+    flex: 0 0 20px;
+  }
+
+  .group-toggle:hover,
+  .group-action:hover {
+    background: rgba(16, 16, 16, 0.08);
+  }
+
+  .chev {
+    transition: transform 0.15s;
+  }
+
+  .chev.open {
+    transform: rotate(90deg);
+  }
+
+  .group-name {
+    flex: 1;
+    min-width: 0;
+    justify-content: flex-start;
+    height: 22px;
+    overflow: hidden;
+    font-size: 12.5px;
+    font-weight: 600;
+    text-overflow: ellipsis;
+  }
+
+  .group-action {
+    width: 20px;
+    height: 20px;
+    flex: 0 0 20px;
+    opacity: 0;
+    transition: opacity 0.12s;
+  }
+
+  .group-head:hover .group-action,
+  .group-action:focus-visible {
+    opacity: 1;
+  }
+
+  .group-dot {
+    flex: none;
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+  }
+
+  .group-count {
+    color: var(--faint);
+    font-size: 11px;
+  }
+
+  .group-rename {
+    flex: 1;
+    min-width: 0;
+    height: 22px;
+    padding: 0 5px;
+    border: 1px solid var(--accent);
+    border-radius: 6px;
+    background: #ffffff;
+    color: var(--text);
+    font: inherit;
+    font-size: 12px;
+    outline: none;
+  }
+
+  /* ---------- Horizontal strip fallback (sidebar hidden) ---------- */
   .tabs {
+    flex: 0 0 auto;
     display: flex;
     align-items: center;
     gap: 4px;
     padding: 6px 8px;
-    background: #17171b;
-    border-bottom: 1px solid #222228;
+    background: #fbfbfc;
+    border-bottom: 1px solid #ececee;
     overflow-x: auto;
   }
 
-  .side {
-    display: flex;
-    flex-direction: column;
-    gap: 3px;
-    width: 220px;
-    padding: 8px;
-    background: #17171b;
-    border-right: 1px solid #222228;
-    overflow-y: auto;
-  }
-
-  .tab {
+  .tabs .tab {
     display: flex;
     align-items: center;
     gap: 6px;
@@ -1911,195 +2488,101 @@
     border: 1px solid transparent;
     border-radius: 8px;
     background: transparent;
-    color: #9a9aa3;
-    cursor: pointer;
-    font: inherit;
+    color: var(--muted);
+    font-size: 13px;
     text-align: left;
     transition: background 0.15s, color 0.15s;
   }
 
-  .tab:hover {
-    background: #1f1f25;
-    color: #d6d6dc;
+  .tabs .tab:hover {
+    background: var(--hover);
+    color: var(--text);
   }
 
-  .tab.active {
-    background: #26262c;
-    border-color: #303038;
-    color: #fff;
+  .tabs .tab.active {
+    background: #ffffff;
+    border-color: rgba(21, 21, 22, 0.12);
+    color: var(--text);
+    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08);
   }
 
-  /* Three sides only: the group's underline owns the bottom edge. */
-  .tab.split {
-    outline: none;
-    border: 1px dashed #5b8def;
-    border-bottom-color: transparent;
+  .tabs .tab.split {
+    border: 1px dashed rgba(87, 87, 164, 0.6);
   }
 
-  .tab.sleeping {
+  .tabs .tab.sleeping {
     opacity: 0.5;
   }
 
-  .tab.private {
+  .tabs .tab.private {
     border-style: dashed;
-    border-color: #5b4a8a;
+    border-color: rgba(87, 87, 164, 0.55);
   }
 
-  .badge {
-    font-size: 11px;
-  }
-
-  .favicon {
-    flex: 0 0 auto;
+  .tabs .tab .favicon {
     width: 14px;
     height: 14px;
-    border-radius: 3px;
+    flex-basis: 14px;
   }
 
-  .favicon.fallback {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    background: #2f2f36;
-    color: #c9c9d0;
-    font-size: 9px;
-    font-weight: 600;
-  }
-
-  .zzz {
-    font-size: 11px;
-  }
-
-  .title {
+  .tabs .tab .title {
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
   }
 
-  .close {
-    padding: 0 4px;
+  .tabs .tab .close {
+    width: 16px;
+    height: 16px;
+    padding: 0;
     border-radius: 4px;
     opacity: 0;
   }
 
-  .tab:hover .close,
-  .tab.active .close {
+  .tabs .tab:hover .close,
+  .tabs .tab.active .close {
     opacity: 1;
   }
 
-  .close:hover {
-    background: #333338;
+  .tabs .close:hover {
+    background: rgba(16, 16, 16, 0.1);
   }
 
   .new {
+    flex: none;
+    width: 30px;
     height: 30px;
-    padding: 0 10px;
+    padding: 0;
     border: none;
     border-radius: 8px;
     background: transparent;
-    color: #9a9aa3;
+    color: var(--muted);
     font-size: 16px;
     cursor: pointer;
   }
 
   .new:hover {
-    background: #1f1f25;
-    color: #fff;
+    background: var(--hover);
+    color: var(--text);
   }
 
-  /* Tab groups: header above its tabs, horizontal in the top strip and
-     vertical in the side panel. */
-  .group {
-    display: flex;
-    flex: none;
-    flex-direction: column;
-    gap: 2px;
-    padding-left: 4px;
-    border-left: 2px solid var(--group-color, #5b8def);
-  }
-
-  .group-head {
+  .tabs .group-run {
     display: flex;
     align-items: center;
-    gap: 2px;
-    min-height: 18px;
-    padding: 0 2px;
-    color: #9a9aa3;
-    font-size: 11px;
-    white-space: nowrap;
-  }
-
-  .group-head:hover {
-    color: #d6d6dc;
-  }
-
-  .group-toggle,
-  .group-name,
-  .group-action {
-    padding: 1px 4px;
-    border: none;
-    border-radius: 4px;
-    background: transparent;
-    color: inherit;
-    font: inherit;
-    cursor: pointer;
-  }
-
-  .group-toggle:hover,
-  .group-name:hover,
-  .group-action:hover {
-    background: #26262c;
-  }
-
-  .group-name {
-    max-width: 110px;
-    overflow: hidden;
-    font-weight: 500;
-    text-overflow: ellipsis;
-  }
-
-  .group-action {
-    opacity: 0;
-    transition: opacity 0.12s;
-  }
-
-  .group-head:hover .group-action {
-    opacity: 1;
-  }
-
-  .group-dot {
     flex: none;
-    width: 6px;
-    height: 6px;
-    border-radius: 50%;
-  }
-
-  .group-count {
-    color: #77777f;
-  }
-
-  .group-rename {
-    width: 110px;
-    padding: 1px 4px;
-    border: 1px solid #5b8def;
-    border-radius: 4px;
-    background: #101014;
-    color: inherit;
-    font: inherit;
-    outline: none;
-  }
-
-  .group-tabs {
-    display: flex;
-    flex-direction: row;
     gap: 2px;
+    height: 34px;
+    padding: 0 2px;
+    border-bottom: 2px solid transparent;
+    border-radius: 8px;
+    transition: border-color 0.15s;
   }
 
-  .side .group {
-    width: 100%;
+  .tabs .group-run.open {
+    border-bottom-color: var(--group-color);
   }
 
-  .group-chip {
+  .tabs .group-chip {
     display: flex;
     align-items: center;
     gap: 4px;
@@ -2107,257 +2590,259 @@
     padding: 0 8px;
     border: none;
     border-radius: 6px;
-    background: #1f1f25;
-    color: #c9c9d0;
+    background: var(--pill);
+    color: var(--text);
     font: inherit;
     font-size: 11px;
     cursor: pointer;
-    transition: background 0.15s;
   }
 
-  .group-chip:hover {
-    background: #26262c;
+  .tabs .group-chip:hover {
+    background: var(--hover);
   }
 
-  /* One hairline under the whole group - chip and tabs - says they belong
-     together; it only shows while the group is expanded. A real border, not a
-     shadow, so a selected tab can never cover it. */
-  .group-run {
-    display: flex;
-    align-items: center;
-    gap: 2px;
-    padding: 0 2px;
-    border-bottom: 2px solid transparent;
-    border-radius: 8px;
-    transition: border-color 0.15s;
-  }
-
-  .group-run.open {
-    border-bottom-color: var(--group-color);
-  }
-
-  .group-chip-name {
+  .tabs .group-chip-name {
     max-width: 80px;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
   }
 
-  .side .group-tabs {
+  /* ---------- Main column and Zen toolbar ---------- */
+  .main {
+    flex: 1;
+    min-width: 0;
+    height: 100%;
+    display: flex;
     flex-direction: column;
+    background: #ffffff;
   }
 
   .bar {
     position: relative;
+    flex: 0 0 38px;
+    height: 38px;
     display: flex;
-    flex-wrap: wrap;
     align-items: center;
-    gap: 4px;
-    padding: 6px 10px;
-    background: #1b1b1f;
-    border-bottom: 1px solid #222228;
+    padding: 0;
+    background: #ffffff;
   }
 
-  .brand {
-    flex: 0 0 auto;
-    width: 24px;
-    height: 24px;
-    margin-right: 4px;
-    border-radius: 7px;
+  .bar .tb-btn {
+    flex: 0 0 30px;
+    width: 30px;
+    height: 30px;
+  }
+
+  #menu-toggle {
+    flex: 0 0 33px;
+    width: 33px;
+    height: 28px;
   }
 
   .address-wrap {
-    position: relative;
+    flex: 1 1 auto;
+    min-width: 0;
+    height: 38px;
     display: flex;
     align-items: center;
-    flex: 1;
-    min-width: 220px;
-    transition: flex-grow 0.18s ease;
+    justify-content: center;
+  }
+
+  .address-box {
+    position: relative;
+    width: 100%;
+    max-width: 808px;
+    height: 34px;
+    display: flex;
+    align-items: center;
+    padding: 0 4px 0 10px;
+    border-radius: 17px;
+    background: var(--pill);
+    transition: background 0.12s, box-shadow 0.12s;
+  }
+
+  .address-box:focus-within {
+    background: #ffffff;
+    box-shadow:
+      0 0 0 2px color-mix(in srgb, var(--accent) 45%, transparent),
+      0 2px 8px rgba(0, 0, 0, 0.08);
+  }
+
+  .address-icon {
+    flex: 0 0 16px;
+    width: 16px;
+    height: 16px;
+    margin-right: 10px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    color: var(--muted);
+  }
+
+  .address-icon img {
+    width: 16px;
+    height: 16px;
+    border-radius: 4px;
+    object-fit: contain;
   }
 
   #address {
-    padding-left: 14px;
-    padding-right: 40px;
+    flex: 1;
+    min-width: 0;
+    height: 30px;
+    padding: 0;
+    border: none;
+    outline: none;
+    background: transparent;
+    color: var(--text);
+    font: inherit;
+    font-size: 13.8px;
+    font-weight: 500;
+  }
+
+  #address::placeholder {
+    color: rgba(21, 21, 22, 0.5);
+    font-weight: 400;
   }
 
   .address-star {
-    position: absolute;
-    right: 4px;
+    flex: 0 0 26px;
+    width: 26px;
     height: 26px;
-    min-width: 26px;
+    margin-left: 4px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
     padding: 0;
     border: none;
-    border-radius: 50%;
+    border-radius: 8px;
     background: transparent;
-    color: #9a9aa3;
-    font-size: 15px;
+    color: rgba(21, 21, 22, 0.72);
     cursor: pointer;
   }
 
   .address-star:hover:not(:disabled) {
-    background: #26262c;
-    color: #fff;
+    background: var(--hover);
   }
 
-  .address-star.on {
-    color: #f5c542;
-  }
-
-  .address-wrap:focus-within {
-    flex-grow: 2;
-  }
-
-  .bar input {
-    flex: 1;
-    height: 32px;
-    padding: 0 14px;
-    border: 1px solid #2a2a30;
-    border-radius: 999px;
-    background: #0f0f13;
-    color: inherit;
-    font: inherit;
-    outline: none;
-    transition: border-color 0.15s, box-shadow 0.15s;
-  }
-
-  .bar input:focus {
-    border-color: #6b7fd4;
-    box-shadow: 0 0 0 3px #5b8def26;
-  }
-
-  .bar button {
-    height: 32px;
-    min-width: 32px;
-    padding: 0 10px;
-    border: 1px solid transparent;
-    border-radius: 8px;
-    background: transparent;
-    color: #9a9aa3;
-    cursor: pointer;
-    transition: background 0.15s, color 0.15s;
-  }
-
-  .bar button:hover:not(:disabled) {
-    background: #26262c;
-    color: #fff;
-  }
-
-  .bar button:disabled {
-    opacity: 0.3;
+  .address-star:disabled {
+    opacity: 0.4;
     cursor: default;
   }
 
-  .bar button.on {
-    background: #26262c;
-    color: #9da1f2;
+  .address-star.on {
+    color: #d99a00;
   }
 
-  /* The reload is a classic round button. */
-  #reload {
+  .win-controls {
+    flex: 0 0 auto;
+    align-self: stretch;
+    display: flex;
+    height: 38px;
+  }
+
+  .win-controls button {
+    width: 46px;
+    height: 38px;
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    width: 32px;
-    min-width: 32px;
     padding: 0;
-    border-radius: 50%;
-  }
-
-  #reload svg {
-    display: block;
-  }
-
-  .menu-line {
-    flex: 1 0 100%;
-    display: flex;
-    justify-content: flex-end;
-    padding: 0 8px 8px;
-  }
-
-  @keyframes menu-in {
-    from {
-      opacity: 0;
-      transform: translateY(-4px);
-    }
-    to {
-      opacity: 1;
-      transform: none;
-    }
-  }
-  .permission {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 8px;
-    margin: 8px 10px 0;
-    padding: 8px 12px;
-    background: #141417;
-    border: 1px solid #5b8def;
-    border-radius: 10px;
-    box-shadow: 0 10px 30px #0008;
-    font-size: 13px;
-    animation: menu-in 0.14s ease-out;
-  }
-
-  .permission-site {
-    font-weight: 600;
-    color: #eef0ff;
-  }
-
-  .permission-actions {
-    display: flex;
-    gap: 6px;
-    margin-left: auto;
-  }
-
-  .permission-actions button {
-    padding: 4px 10px;
-    border: 1px solid #2f2f36;
-    border-radius: 6px;
-    background: #26262c;
-    color: inherit;
+    border: none;
+    background: transparent;
+    color: rgba(21, 21, 22, 0.82);
     cursor: pointer;
   }
 
-  .permission-actions button:first-child {
-    border-color: #5b8def;
-    color: #9da1f2;
+  .win-controls button:hover {
+    background: rgba(0, 0, 0, 0.07);
   }
-  .extensions {
+
+  .win-controls #win-close:hover {
+    background: #e81123;
+    color: #ffffff;
+  }
+
+  /* ---------- Docked panels ---------- */
+  .switcher {
+    flex: 0 0 auto;
+    width: min(560px, calc(100% - 32px));
+    margin: 4px auto 8px;
+    padding: 8px;
+    background: #ffffff;
+    border: 1px solid var(--line);
+    border-radius: 14px;
+    box-shadow: var(--shadow-menu);
+  }
+
+  .switcher input {
+    width: 100%;
+    height: 40px;
+    padding: 0 8px;
+    border: none;
+    border-bottom: 1px solid var(--line);
+    border-radius: 0;
+    background: transparent;
+    color: var(--text);
+    font: inherit;
+    font-size: 15px;
+    outline: none;
+  }
+
+  .switcher ul {
+    margin: 6px 0 0;
+    padding: 0;
+    list-style: none;
+    max-height: 280px;
+    overflow-y: auto;
+  }
+
+  .switcher li button {
+    display: flex;
+    align-items: baseline;
+    gap: 10px;
+    width: 100%;
     padding: 8px 10px;
-    background: #101014;
-    border-bottom: 1px solid #2a2a30;
-    font-size: 13px;
-  }
-
-  .extension {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 8px;
-    padding: 3px 0;
-  }
-
-  .extension button {
-    padding: 3px 10px;
-    border: 1px solid #2f2f36;
-    border-radius: 6px;
-    background: #26262c;
+    border: none;
+    border-radius: 8px;
+    background: transparent;
     color: inherit;
+    font: inherit;
+    text-align: left;
     cursor: pointer;
   }
 
-  #bookmark-page.on {
-    color: #f5c542;
+  .switcher li button:hover,
+  .switcher li button.selected {
+    background: var(--hover);
+  }
+
+  .switcher-title {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .switcher-url {
+    overflow: hidden;
+    color: var(--faint);
+    font-size: 12px;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
 
   .suggestions {
-    margin: 0;
-    padding: 4px 10px 6px;
+    flex: 0 0 auto;
+    width: min(808px, calc(100% - 16px));
+    margin: 0 auto 6px;
+    padding: 6px;
     list-style: none;
-    background: #141417;
-    border-bottom: 1px solid #222228;
-    max-height: 320px;
+    background: #ffffff;
+    border: 1px solid var(--line);
+    border-radius: 14px;
+    box-shadow: var(--shadow-menu);
+    max-height: min(340px, 40vh);
     overflow-y: auto;
   }
 
@@ -2365,11 +2850,11 @@
     display: flex;
     flex-direction: column;
     align-items: flex-start;
-    gap: 2px;
+    gap: 1px;
     width: 100%;
-    padding: 6px 8px;
+    padding: 7px 10px;
     border: none;
-    border-radius: 6px;
+    border-radius: 8px;
     background: transparent;
     color: inherit;
     font: inherit;
@@ -2379,7 +2864,7 @@
 
   .suggestions button:hover,
   .suggestions button.selected {
-    background: #26262c;
+    background: var(--hover);
   }
 
   .suggestion-title,
@@ -2390,19 +2875,142 @@
     white-space: nowrap;
   }
 
+  .suggestion-title {
+    font-size: 13px;
+  }
+
   .suggestion-url {
+    color: var(--muted);
+    font-size: 11.5px;
+  }
+
+  .permission {
+    flex: 0 0 auto;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    width: min(808px, calc(100% - 16px));
+    margin: 0 auto 6px;
+    padding: 10px 12px;
+    background: #ffffff;
+    border: 1px solid var(--line);
+    border-radius: 12px;
+    box-shadow: var(--shadow-menu);
+    font-size: 13px;
+  }
+
+  .permission-site {
+    color: var(--text);
+    font-weight: 600;
+  }
+
+  .permission-actions {
+    display: flex;
+    gap: 6px;
+    margin-left: auto;
+  }
+
+  .permission-actions button {
+    padding: 5px 10px;
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    background: #ffffff;
+    color: var(--text);
+    font: inherit;
+    font-size: 12.5px;
+    cursor: pointer;
+  }
+
+  .permission-actions button:hover {
+    background: var(--hover);
+  }
+
+  .permission-actions button:first-child {
+    border-color: var(--accent);
+    background: var(--accent);
+    color: #ffffff;
+  }
+
+  .permission-actions button:first-child:hover {
+    filter: brightness(1.08);
+  }
+
+  .find {
+    flex: 0 0 auto;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    width: min(520px, calc(100% - 16px));
+    margin: 0 8px 6px auto;
+    padding: 6px 8px;
+    background: #ffffff;
+    border: 1px solid var(--line);
+    border-radius: 12px;
+    box-shadow: var(--shadow-menu);
+  }
+
+  .find input {
+    flex: 1;
+    min-width: 0;
+    height: 30px;
+    padding: 0 10px;
+    border: none;
+    border-radius: 8px;
+    background: var(--pill);
+    color: var(--text);
+    font: inherit;
+    outline: none;
+  }
+
+  .find input:focus {
+    background: #ffffff;
+    box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 35%, transparent);
+  }
+
+  .find .count {
+    min-width: 44px;
+    color: var(--muted);
     font-size: 12px;
-    color: #8a8a93;
+    text-align: right;
+  }
+
+  .find button {
+    width: 28px;
+    height: 28px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    padding: 0;
+    border: none;
+    border-radius: 8px;
+    background: transparent;
+    color: var(--text);
+    cursor: pointer;
+  }
+
+  .find button:hover:not(:disabled) {
+    background: var(--hover);
+  }
+
+  .find button:disabled {
+    opacity: 0.4;
+    cursor: default;
   }
 
   .panel {
+    flex: 0 0 auto;
     display: flex;
     flex-direction: column;
-    gap: 6px;
-    padding: 8px 10px;
+    gap: 8px;
+    width: min(808px, calc(100% - 16px));
+    margin: 0 auto 6px;
+    padding: 10px;
     max-height: 40vh;
-    background: #101014;
-    border-bottom: 1px solid #2a2a30;
+    background: #ffffff;
+    border: 1px solid var(--line);
+    border-radius: 14px;
+    box-shadow: var(--shadow-menu);
   }
 
   .panel-head {
@@ -2417,26 +3025,35 @@
 
   .panel-head input {
     flex: 1;
-    padding: 6px 10px;
-    border: 1px solid #2f2f36;
+    height: 32px;
+    padding: 0 12px;
+    border: 1px solid var(--line);
     border-radius: 8px;
-    background: #1b1b1f;
-    color: inherit;
+    background: #ffffff;
+    color: var(--text);
     font: inherit;
     outline: none;
   }
 
   .panel-head input:focus {
-    border-color: #5b8def;
+    border-color: var(--accent);
+    box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 25%, transparent);
   }
 
   .panel-head button {
-    padding: 4px 10px;
-    border: 1px solid #2f2f36;
-    border-radius: 6px;
-    background: #26262c;
-    color: inherit;
+    height: 30px;
+    padding: 0 10px;
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    background: #ffffff;
+    color: var(--text);
+    font: inherit;
+    font-size: 12.5px;
     cursor: pointer;
+  }
+
+  .panel-head button:hover:not(:disabled) {
+    background: var(--hover);
   }
 
   .panel-head button:disabled {
@@ -2462,18 +3079,19 @@
     flex-direction: column;
     flex: 1;
     min-width: 0;
-    gap: 2px;
-    padding: 5px 8px;
+    gap: 1px;
+    padding: 6px 8px;
     border: none;
-    border-radius: 6px;
+    border-radius: 8px;
     background: transparent;
-    color: inherit;
+    color: var(--text);
+    font: inherit;
     text-align: left;
     cursor: pointer;
   }
 
   .entry:hover {
-    background: #26262c;
+    background: var(--hover);
   }
 
   .entry-title,
@@ -2484,75 +3102,145 @@
     white-space: nowrap;
   }
 
+  .entry-title {
+    font-size: 13px;
+  }
+
   .entry-url {
-    font-size: 12px;
-    color: #8a8a93;
+    color: var(--muted);
+    font-size: 11.5px;
   }
 
   .remove {
-    padding: 2px 8px;
-    border: 1px solid #2f2f36;
-    border-radius: 6px;
-    background: #26262c;
-    color: inherit;
+    height: 28px;
+    padding: 0 9px;
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    background: #ffffff;
+    color: var(--text);
+    font: inherit;
+    font-size: 12px;
     cursor: pointer;
+  }
+
+  .remove:hover {
+    background: var(--hover);
   }
 
   .muted {
     padding: 6px 8px;
-    color: #77777f;
+    color: var(--muted);
+    font-size: 13px;
   }
 
-  .find {
+  .extensions,
+  .downloads {
+    flex: 0 0 auto;
+    width: min(808px, calc(100% - 16px));
+    margin: 0 auto 6px;
+    padding: 10px;
+    max-height: 44vh;
+    overflow-y: auto;
+    background: #ffffff;
+    border: 1px solid var(--line);
+    border-radius: 14px;
+    box-shadow: var(--shadow-menu);
+    font-size: 13px;
+  }
+
+  .install {
     display: flex;
-    align-items: center;
     gap: 6px;
-    padding: 4px 8px;
-    background: #161619;
-    border-bottom: 1px solid #2a2a30;
+    padding-bottom: 6px;
   }
 
-  .find input {
+  .install input {
     flex: 1;
-    padding: 6px 10px;
-    border: 1px solid #2f2f36;
+    min-width: 0;
+    height: 32px;
+    padding: 0 10px;
+    border: 1px solid var(--line);
     border-radius: 8px;
-    background: #101014;
-    color: inherit;
+    background: #ffffff;
+    color: var(--text);
     font: inherit;
     outline: none;
   }
 
-  .find input:focus {
-    border-color: #5b8def;
+  .install input:focus {
+    border-color: var(--accent);
   }
 
-  .find .count {
-    min-width: 48px;
-    text-align: right;
-    font-size: 12px;
-    color: #8a8a93;
-  }
-
-  .find button {
-    padding: 4px 10px;
-    border: 1px solid #2f2f36;
-    border-radius: 6px;
-    background: #26262c;
-    color: inherit;
+  .install button,
+  .extension button {
+    height: 30px;
+    padding: 0 11px;
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    background: #ffffff;
+    color: var(--text);
+    font: inherit;
+    font-size: 12.5px;
     cursor: pointer;
   }
 
-  .find button:disabled {
+  .install button[type="submit"] {
+    border-color: var(--accent);
+    background: var(--accent);
+    color: #ffffff;
+  }
+
+  .install button:hover:not(:disabled),
+  .extension button:hover:not(:disabled) {
+    background: var(--hover);
+  }
+
+  .install button[type="submit"]:hover:not(:disabled) {
+    background: var(--accent);
+    filter: brightness(1.08);
+  }
+
+  .install button:disabled,
+  .extension button:disabled {
     opacity: 0.4;
     cursor: default;
   }
 
-  .downloads {
-    padding: 8px 10px;
-    background: #101014;
-    border-bottom: 1px solid #2a2a30;
-    font-size: 13px;
+  .extension {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 4px 0;
+  }
+
+  .ext-text {
+    display: flex;
+    align-items: baseline;
+    gap: 8px;
+    min-width: 0;
+  }
+
+  .ext-id {
+    overflow: hidden;
+    color: var(--faint);
+    font-family: Consolas, monospace;
+    font-size: 11px;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .ext-actions {
+    display: flex;
+    flex-shrink: 0;
+    gap: 6px;
+  }
+
+  .limits,
+  .message {
+    margin: 4px 0;
+    color: var(--muted);
+    font-size: 12px;
   }
 
   .download {
@@ -2571,97 +3259,39 @@
 
   .download .state {
     flex: 0 0 70px;
-    color: #8a8a93;
+    color: var(--muted);
   }
 
   .download .path {
     flex: 1;
     overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-    color: #77777f;
+    color: var(--faint);
     font-size: 12px;
-  }
-
-  .extension button:disabled {
-    opacity: 0.4;
-    cursor: default;
-  }
-
-  .install {
-    display: flex;
-    gap: 6px;
-    padding-bottom: 4px;
-  }
-
-  .install input {
-    flex: 1;
-    padding: 5px 8px;
-    border: 1px solid #2f2f36;
-    border-radius: 6px;
-    background: #1b1b1f;
-    color: inherit;
-    font: inherit;
-    outline: none;
-  }
-
-  .install input:focus {
-    border-color: #5b8def;
-  }
-
-  .install button {
-    padding: 3px 10px;
-    border: 1px solid #2f2f36;
-    border-radius: 6px;
-    background: #26262c;
-    color: inherit;
-    cursor: pointer;
-  }
-
-  .install button:disabled {
-    opacity: 0.4;
-    cursor: default;
-  }
-
-  .ext-text {
-    display: flex;
-    align-items: baseline;
-    gap: 8px;
-    min-width: 0;
-  }
-
-  .ext-id {
-    overflow: hidden;
-    color: #77777f;
-    font-family: Consolas, monospace;
-    font-size: 11px;
     text-overflow: ellipsis;
     white-space: nowrap;
   }
 
-  .ext-actions {
-    display: flex;
-    flex-shrink: 0;
-    gap: 6px;
-  }
-
-  .limits,
-  .message {
-    margin: 4px 0;
-    color: #8a8a93;
-    font-size: 12px;
-  }
-
+  /* ---------- Page panel ---------- */
   .content {
     position: relative;
     flex: 1;
     min-height: 0;
+    margin: 0 8px 8px 0;
+    border-radius: 5px;
+    background: #ffffff;
+    box-shadow:
+      0 3px 8px rgba(0, 0, 0, 0.24),
+      0 0 0 1px rgba(0, 0, 0, 0.06);
+  }
+
+  .shell.no-sidebar .content {
+    margin-left: 8px;
   }
 
   .divider {
     position: absolute;
-    background: transparent;
     z-index: 10;
+    background: transparent;
     transition: background 0.12s;
   }
 
@@ -2681,14 +3311,14 @@
 
   .divider:hover,
   .divider:active {
-    background: #5b8def66;
+    background: color-mix(in srgb, var(--accent) 40%, transparent);
   }
 
   .drop-zone {
     position: absolute;
     z-index: 5;
-    border: 2px dashed #5b8def;
-    background: #5b8def22;
+    border: 2px dashed var(--accent);
+    background: color-mix(in srgb, var(--accent) 14%, transparent);
     pointer-events: none;
   }
 
@@ -2716,63 +3346,8 @@
     inset: 30%;
   }
 
-
-  .switcher input {
-    padding: 8px 10px;
-    border: 1px solid #2f2f36;
-    border-radius: 8px;
-    background: #101014;
-    color: inherit;
-    font: inherit;
-    outline: none;
-  }
-
-  .switcher input:focus {
-    border-color: #5b8def;
-  }
-
-  .switcher ul {
-    margin: 6px 0 0;
-    padding: 0;
-    list-style: none;
-    overflow-y: auto;
-  }
-
-  .switcher li button {
-    display: flex;
-    align-items: baseline;
-    gap: 10px;
-    width: 100%;
-    padding: 7px 9px;
-    border: none;
-    border-radius: 6px;
-    background: transparent;
-    color: inherit;
-    font: inherit;
-    text-align: left;
-    cursor: pointer;
-  }
-
-  .switcher li button.selected {
-    background: #26262c;
-  }
-
-  .switcher-title {
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-
-  .switcher-url {
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-    color: #77777f;
-    font-size: 12px;
-  }
-
   .empty {
     padding: 1rem;
-    color: #77777f;
+    color: var(--muted);
   }
 </style>

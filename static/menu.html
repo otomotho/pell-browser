@@ -5,19 +5,33 @@
     <title>Menu</title>
     <style>
       :root {
-        color-scheme: dark;
-        font-family: Inter, "Segoe UI", system-ui, sans-serif;
+        color-scheme: light;
+        font-family: "Segoe UI", Inter, system-ui, sans-serif;
         font-size: 13px;
+        --text: rgba(21, 21, 22, 0.9);
+        --muted: rgba(21, 21, 22, 0.62);
+        --faint: rgba(21, 21, 22, 0.45);
+        --hover: rgba(16, 16, 16, 0.07);
+        --pill: rgba(21, 21, 23, 0.07);
+        --line: rgba(21, 21, 22, 0.1);
+        --accent: rgb(87, 87, 164);
       }
-      html,
+      html {
+        height: 100%;
+        background: #fbfbfc;
+        box-shadow: inset 0 0 0 1px rgba(21, 21, 22, 0.1);
+      }
       body {
         margin: 0;
         height: 100%;
-        background: #1b1b1f;
-        color: #e6e6e6;
-      }
-      body {
+        background: transparent;
+        color: var(--text);
         overflow-y: auto;
+        scrollbar-width: thin;
+        scrollbar-color: rgba(21, 21, 22, 0.2) transparent;
+      }
+      [hidden] {
+        display: none !important;
       }
       .menu {
         display: flex;
@@ -31,20 +45,21 @@
       button {
         display: flex;
         align-items: center;
-        gap: 10px;
+        gap: 8px;
         width: 100%;
-        height: 32px;
-        padding: 0 10px;
+        height: 30px;
+        padding: 0 8px;
         border: none;
-        border-radius: 7px;
+        border-radius: 8px;
         background: transparent;
         color: inherit;
         font: inherit;
         text-align: left;
         cursor: pointer;
+        transition: background 0.1s;
       }
       button:hover:not(:disabled) {
-        background: #26262c;
+        background: var(--hover);
       }
       button:disabled {
         opacity: 0.35;
@@ -52,88 +67,121 @@
       }
       .label {
         flex: 1;
+        min-width: 0;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
       }
       .key {
-        color: #77777f;
+        color: var(--faint);
         font-size: 11px;
       }
       .on .label {
-        color: #9da1f2;
+        color: var(--accent);
       }
       hr {
-        width: 100%;
-        margin: 4px 0;
+        width: auto;
+        margin: 5px 4px;
         border: none;
-        border-top: 1px solid #222228;
+        border-top: 1px solid var(--line);
+      }
+      h3 {
+        margin: 10px 8px 3px;
+        font-size: 11px;
+        font-weight: 600;
+        letter-spacing: 0.06em;
+        text-transform: uppercase;
+        color: var(--faint);
       }
       .field {
         display: flex;
         flex-wrap: wrap;
         align-items: center;
         gap: 6px;
-        padding: 4px 10px;
+        padding: 4px 8px;
       }
       .field label {
         display: flex;
         align-items: center;
-        gap: 4px;
+        gap: 5px;
+        color: var(--muted);
         font-size: 12px;
-        color: #9a9aa3;
       }
-      .info {
+      .field.info {
         justify-content: space-between;
-        color: #77777f;
+        padding: 5px 8px;
+        color: var(--faint);
         font-size: 11px;
+      }
+      #tab-name {
+        overflow: hidden;
+        color: var(--text);
+        font-size: 13px;
+        font-weight: 600;
+        text-overflow: ellipsis;
+        white-space: nowrap;
       }
       input,
       select {
-        height: 26px;
+        height: 28px;
         padding: 0 8px;
-        border: 1px solid #2f2f36;
-        border-radius: 6px;
-        background: #101014;
+        border: 1px solid var(--line);
+        border-radius: 8px;
+        background: #ffffff;
         color: inherit;
         font: inherit;
         font-size: 12px;
         outline: none;
       }
+      input:focus,
+      select:focus {
+        border-color: var(--accent);
+        box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 22%, transparent);
+      }
       #hide-input {
         flex: 1;
+        min-width: 90px;
+        border-color: transparent;
         border-radius: 999px;
+        background: var(--pill);
       }
       #memory-budget {
-        width: 64px;
+        width: 68px;
       }
-      h3 {
-        margin: 6px 10px 2px;
-        font-size: 10px;
-        font-weight: 600;
-        letter-spacing: 0.1em;
-        text-transform: uppercase;
-        color: #6f6f78;
+      #hide-button {
+        width: auto;
+        height: 28px;
+        padding: 0 11px;
+        border: 1px solid var(--line);
+        border-radius: 8px;
+        font-size: 12px;
       }
       .shortcuts {
         display: flex;
         flex-wrap: wrap;
-        gap: 8px 14px;
-        padding: 0 10px 6px;
+        gap: 6px 12px;
+        padding: 2px 8px 8px;
         font-size: 11px;
-        color: #77777f;
+        color: var(--muted);
       }
       kbd {
         display: inline-block;
         margin-right: 2px;
         padding: 0 4px;
-        border: 1px solid #2f2f36;
+        border: 1px solid var(--line);
         border-radius: 4px;
-        background: #101014;
-        color: #9a9aa3;
+        background: #f5f5f7;
+        color: rgba(21, 21, 22, 0.7);
         font-family: inherit;
         font-size: 10px;
         line-height: 16px;
       }
       .back {
-        color: #9a9aa3;
+        color: var(--muted);
+        margin-bottom: 2px;
+      }
+      #hide-button:hover {
+        background: var(--hover);
       }
     </style>
   </head>
@@ -167,7 +215,7 @@
       <button id="sleep-rest" data-action="sleep-rest"><span class="label">Sleep every other tab</span></button>
       <button id="keep-site" data-action="keep-site"><span class="label">Keep site awake</span></button>
       <div class="field">
-        <input id="hide-input" placeholder="Hide a selector…" spellcheck="false" />
+        <input id="hide-input" placeholder="Hide a selector..." spellcheck="false" />
         <button id="hide-button" data-action="hide">Hide</button>
       </div>
       <hr />
@@ -249,13 +297,24 @@
       // Two views in one panel: the actions, and the settings.
       const menuView = document.getElementById("menu-view");
       const settingsView = document.getElementById("settings-view");
+      // Shrink or grow the overlay webview so it hugs the current view.
+      const fit = () => {
+        requestAnimationFrame(() => {
+          const view = !menuView.hidden ? menuView : !settingsView.hidden ? settingsView : null;
+          if (!view) return;
+          const height = Math.ceil(view.getBoundingClientRect().height) + 2;
+          window.__TAURI_INTERNALS__.invoke("resize_menu", { height }).catch(() => {});
+        });
+      };
       document.getElementById("open-settings").addEventListener("click", () => {
         menuView.hidden = true;
         settingsView.hidden = false;
+        fit();
       });
       document.getElementById("back-to-menu").addEventListener("click", () => {
         settingsView.hidden = true;
         menuView.hidden = false;
+        fit();
       });
 
       const sleepAfter = document.getElementById("sleep-after");
@@ -283,15 +342,20 @@
       invoke("memory_usage").then((b) => (document.getElementById("memory").textContent = Math.round(b / 1024 / 1024) + " MB")).catch(() => {});
 
       // Opened with ?tab=<id> by a right click: show that tab's menu instead.
-      const tabId = new URLSearchParams(location.search).get("tab");
+      const params = new URLSearchParams(location.search);
+      const tabId = params.get("tab");
       if (tabId) {
         menuView.hidden = true;
         settingsView.hidden = true;
         const tabView = document.getElementById("tab-view");
         tabView.hidden = false;
+        const title = params.get("title");
+        if (title) document.getElementById("tab-name").textContent = title;
         tabView.querySelectorAll("[data-ctx]").forEach((button) => {
           button.addEventListener("click", () => send(button.dataset.ctx + ":" + tabId));
         });
+      } else {
+        fit();
       }
     </script>
   </body>
